@@ -2,6 +2,7 @@
 #include "timer.h"
 
 #include <windows.h>
+#include <commctrl.h>
 #include <commdlg.h>
 #include <shellapi.h>
 #include <wincodec.h>
@@ -19,6 +20,10 @@
 #include <string>
 #include <string_view>
 #include <vector>
+
+#ifdef _MSC_VER
+#pragma comment(linker, "/manifestdependency:\"type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
+#endif
 
 namespace {
 
@@ -53,6 +58,15 @@ constexpr int browseId = 210;
 constexpr int startupId = 211;
 constexpr int saveId = 212;
 constexpr int applyId = 213;
+constexpr COLORREF surface = RGB(244, 246, 252);
+constexpr COLORREF paper = RGB(255, 255, 255);
+constexpr COLORREF ink = RGB(30, 38, 63);
+constexpr COLORREF quiet = RGB(79, 89, 119);
+constexpr COLORREF outline = RGB(210, 217, 234);
+constexpr COLORREF accent = RGB(79, 66, 183);
+constexpr int settingsWidth = 620;
+constexpr int settingsHeight = 420;
+constexpr wchar_t settingsFontKey[] = L"FocusInterval.SettingsFont";
 
 Seconds nowSeconds() {
     return static_cast<Seconds>(GetTickCount64() / 1000);
@@ -250,9 +264,9 @@ struct Image {
             return;
         }
 
-        const auto upper = RGB(102, 126, 234);
-        const auto middle = RGB(110, 100, 207);
-        const auto lower = RGB(118, 75, 162);
+        const auto upper = RGB(52, 65, 124);
+        const auto middle = RGB(64, 55, 132);
+        const auto lower = RGB(89, 59, 133);
         const auto point = [](LONG x, LONG y, COLORREF color) {
             return TRIVERTEX{x, y, COLOR16(GetRValue(color) << 8), COLOR16(GetGValue(color) << 8),
                              COLOR16(GetBValue(color) << 8), 0};
@@ -285,6 +299,20 @@ void fill(HDC dc, RECT bounds, COLORREF color) {
         FillRect(dc, &bounds, brush);
         DeleteObject(brush);
     }
+}
+
+void rounded(HDC dc, RECT bounds, int diameter, COLORREF color, COLORREF border) {
+    const auto brush = GetStockObject(DC_BRUSH);
+    const auto pen = GetStockObject(DC_PEN);
+    const auto oldBrush = SelectObject(dc, brush);
+    const auto oldPen = SelectObject(dc, pen);
+    const auto oldColor = SetDCBrushColor(dc, color);
+    const auto oldBorder = SetDCPenColor(dc, border);
+    RoundRect(dc, bounds.left, bounds.top, bounds.right, bounds.bottom, diameter, diameter);
+    SetDCBrushColor(dc, oldColor);
+    SetDCPenColor(dc, oldBorder);
+    SelectObject(dc, oldPen);
+    SelectObject(dc, oldBrush);
 }
 
 LRESULT CALLBACK mainProc(HWND, UINT, WPARAM, LPARAM);
@@ -395,12 +423,12 @@ struct Application {
         RECT bounds{};
         GetClientRect(window, &bounds);
         const auto dpi = GetDpiForWindow(window);
-        const int width = scaled(96, dpi);
-        const int gap = scaled(12, dpi);
+        const int width = scaled(105, dpi);
+        const int gap = scaled(10, dpi);
         const int x = (bounds.right - (width * 3 + gap * 2)) / 2;
         for (int i = 0; i < 3; ++i) {
-            MoveWindow(GetDlgItem(window, toggleId + i), x + i * (width + gap), scaled(25, dpi),
-                       width, scaled(37, dpi), TRUE);
+            MoveWindow(GetDlgItem(window, toggleId + i), x + i * (width + gap), scaled(26, dpi),
+                       width, scaled(40, dpi), TRUE);
         }
     }
 
@@ -438,6 +466,73 @@ HWND control(HWND owner, const wchar_t* kind, const wchar_t* title, DWORD style,
     return child;
 }
 
+
+LRESULT CALLBACK buttonAppearance(HWND button, UINT message, WPARAM wp, LPARAM lp,
+                                   UINT_PTR id, DWORD_PTR hovered) {
+    if (message == WM_MOUSEMOVE && !hovered) {
+        TRACKMOUSEEVENT tracking{sizeof(tracking), TME_LEAVE, button, 0};
+        if (TrackMouseEvent(&tracking)) {
+            SetWindowSubclass(button, buttonAppearance, id, 1);
+            InvalidateRect(button, nullptr, FALSE);
+        }
+    } else if (message == WM_MOUSELEAVE) {
+        SetWindowSubclass(button, buttonAppearance, id, 0);
+        InvalidateRect(button, nullptr, FALSE);
+    } else if (message == WM_NCDESTROY) {
+        RemoveWindowSubclass(button, buttonAppearance, id);
+    }
+    return DefSubclassProc(button, message, wp, lp);
+}
+
+HWND roundedButton(HWND owner, const wchar_t* title, int id, int x, int y, int width, int height,
+                   DWORD style = WS_TABSTOP) {
+    const auto button = control(owner, L"BUTTON", title, style | BS_OWNERDRAW, id, x, y, width, height);
+    if (button) SetWindowSubclass(button, buttonAppearance, 1, 0);
+    return button;
+}
+
+bool paintButton(HWND parent, const DRAWITEMSTRUCT& item) {
+    if (item.CtlType != ODT_BUTTON || (GetWindowLongPtrW(item.hwndItem, GWL_STYLE) & BS_TYPEMASK) != BS_OWNERDRAW) {
+        return false;
+    }
+    const auto dpi = GetDpiForWindow(parent);
+    const bool disabled = (item.itemState & ODS_DISABLED) != 0;
+    const bool down = (item.itemState & ODS_SELECTED) != 0;
+    DWORD_PTR hovered = 0;
+    GetWindowSubclass(item.hwndItem, buttonAppearance, 1, &hovered);
+    const bool primary = item.CtlID == toggleId || item.CtlID == saveId || item.CtlID == restId;
+    const bool onMain = parent == app->window;
+    if (onMain) {
+        POINT origin{};
+        MapWindowPoints(item.hwndItem, parent, &origin, 1);
+        RECT background{};
+        GetClientRect(parent, &background);
+        const auto saved = SaveDC(item.hDC);
+        if (saved) {
+            SetViewportOrgEx(item.hDC, -origin.x, -origin.y, nullptr);
+            app->background.paint(item.hDC, background);
+            RestoreDC(item.hDC, saved);
+        }
+    } else {
+        const auto under = item.CtlID == restId ? RGB(246, 248, 255)
+                         : item.CtlID == browseId ? paper : surface;
+        fill(item.hDC, item.rcItem, under);
+    }
+
+    const auto color = disabled ? RGB(238, 241, 248)
+                     : primary ? (down ? RGB(58, 46, 151) : hovered ? RGB(92, 76, 205) : accent)
+                               : (down ? RGB(222, 226, 249) : hovered ? RGB(235, 237, 255) : paper);
+    const auto border = primary && !disabled ? color : outline;
+    const auto label = disabled ? quiet : primary ? paper : ink;
+    rounded(item.hDC, item.rcItem, scaled(16, dpi), color, border);
+    textAt(item.hDC, controlText(item.hwndItem), item.rcItem, scaled(14, dpi), primary, label);
+    if ((item.itemState & (ODS_FOCUS | ODS_NOFOCUSRECT)) == ODS_FOCUS) {
+        RECT focus = item.rcItem;
+        InflateRect(&focus, -scaled(4, dpi), -scaled(4, dpi));
+        DrawFocusRect(item.hDC, &focus);
+    }
+    return true;
+}
 
 void Application::showAlert(Reminder kind) {
     closeAlert();
@@ -541,16 +636,90 @@ void Application::update() {
     schedule(now);
 }
 
-constexpr std::array<const wchar_t*, 7> fieldLabels{
-    L"闭眼提醒最短间隔（分钟）", L"闭眼提醒最长间隔（分钟）", L"小休间隔（分钟）",
-    L"休息时长（秒）", L"无操作自动停止（分钟）", L"计时器不透明度（%）",
-    L"提前跳过闭眼提醒（分钟，0 为关闭）"
+struct FieldLayout {
+    int id, x, y, width;
+    const wchar_t* label;
+    const wchar_t* unit;
 };
+
+constexpr std::array settingsRows{
+    FieldLayout{201, 230, 112, 64, L"闭眼提醒最短间隔", L"分钟"},
+    FieldLayout{202, 230, 148, 64, L"闭眼提醒最长间隔", L"分钟"},
+    FieldLayout{207, 230, 184, 64, L"临近小休时跳过闭眼提醒", L"分钟"},
+    FieldLayout{203, 230, 220, 64, L"小休间隔", L"分钟"},
+    FieldLayout{204, 230, 256, 64, L"休息时长", L"秒"},
+    FieldLayout{205, 230, 292, 64, L"无操作自动停止", L"分钟"},
+    FieldLayout{206, 490, 110, 64, L"不透明度", L"%"},
+};
+constexpr FieldLayout pathField{imagePathId, 393, 200, 119, L"", L""};
+
+RECT box(UINT dpi, int left, int top, int right, int bottom) {
+    return RECT{scaled(left, dpi), scaled(top, dpi), scaled(right, dpi), scaled(bottom, dpi)};
+}
+
+void updateSettingsFont(HWND window, UINT dpi) {
+    const auto font = CreateFontW(-scaled(14, dpi), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                                  DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                                  CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Microsoft YaHei UI");
+    if (!font) return;
+    const auto previous = GetPropW(window, settingsFontKey);
+    if (!SetPropW(window, settingsFontKey, font)) {
+        DeleteObject(font);
+        return;
+    }
+    for (HWND child = GetWindow(window, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT)) {
+        SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+    }
+    SendDlgItemMessageW(window, imageModeId, CB_SETITEMHEIGHT, static_cast<WPARAM>(-1), scaled(25, dpi));
+    if (previous) DeleteObject(previous);
+}
+
+HWND settingsEdit(HWND window, const FieldLayout& row, DWORD style) {
+    return control(window, L"EDIT", L"", WS_TABSTOP | ES_AUTOHSCROLL | style,
+                   row.id, row.x + 9, row.y + 6, row.width - 18, 20);
+}
+
+void paintSettings(HWND window, HDC dc, const RECT& bounds) {
+    const auto dpi = GetDpiForWindow(window);
+    constexpr UINT left = DT_LEFT | DT_VCENTER | DT_SINGLELINE;
+    const auto label = [&](std::wstring_view text, int x, int y, int right, int bottom,
+                           int size, bool bold, COLORREF color) {
+        textAt(dc, text, box(dpi, x, y, right, bottom), scaled(size, dpi), bold, color, left);
+    };
+    const auto card = [&](int x, int y, int right, int bottom) {
+        rounded(dc, box(dpi, x, y, right, bottom), scaled(22, dpi), paper, outline);
+    };
+    const auto field = [&](const FieldLayout& row) {
+        const auto edit = GetDlgItem(window, row.id);
+        const auto paintColor = IsWindowEnabled(edit) ? paper : surface;
+        rounded(dc, box(dpi, row.x, row.y, row.x + row.width, row.y + 32), scaled(12, dpi),
+                paintColor, GetFocus() == edit ? accent : outline);
+    };
+
+    fill(dc, bounds, surface);
+    label(L"设置", 24, 18, 595, 52, 26, true, ink);
+    card(24, 67, 363, 345);
+    card(376, 67, 596, 244);
+    card(376, 256, 596, 345);
+    label(L"计时与提醒", 41, 79, 343, 108, 17, true, ink);
+    label(L"外观", 393, 79, 579, 107, 17, true, ink);
+    label(L"启动", 393, 266, 579, 295, 17, true, ink);
+    label(L"背景", 393, 151, 480, 183, 13, false, ink);
+    for (const auto& row : settingsRows) {
+        if (row.id == 207) label(L"0 为关闭", 41, 204, 225, 217, 11, false, quiet);
+        label(row.unit, row.x + row.width + 9, row.y, row.x + row.width + 48, row.y + 32, 12,
+              false, quiet);
+        field(row);
+    }
+    field(pathField);
+    fill(dc, box(dpi, 24, 361, 596, 362), outline);
+}
 
 void enableImageControls(HWND window) {
     const bool enabled = SendDlgItemMessageW(window, imageModeId, CB_GETCURSEL, 0, 0) == 1;
     EnableWindow(GetDlgItem(window, imagePathId), enabled);
     EnableWindow(GetDlgItem(window, browseId), enabled);
+    InvalidateRect(window, nullptr, FALSE);
 }
 
 void writeSettingsControls(HWND window) {
@@ -575,9 +744,9 @@ void Application::openSettings() {
     RECT parent{};
     GetWindowRect(window, &parent);
     const UINT dpi = GetDpiForWindow(window);
-    constexpr DWORD style = WS_CAPTION | WS_SYSMENU;
+    constexpr DWORD style = WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
     constexpr DWORD exStyle = WS_EX_DLGMODALFRAME | WS_EX_CONTROLPARENT;
-    RECT bounds{0, 0, scaled(560, dpi), scaled(428, dpi)};
+    RECT bounds{0, 0, scaled(settingsWidth, dpi), scaled(settingsHeight, dpi)};
     AdjustWindowRectExForDpi(&bounds, style, FALSE, exStyle, dpi);
     const int width = bounds.right - bounds.left;
     const int height = bounds.bottom - bounds.top;
@@ -656,9 +825,9 @@ void Application::acceptSettings(bool apply) {
     const bool reset = apply || !timingEqual(settings.timing, edited.timing);
     settings = std::move(edited);
     if (newBackground) {
-        InvalidateRect(window, nullptr, FALSE);
         background = std::move(picture);
         backgroundLoaded = true;
+        RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
     }
     if (reset) timer.reset(settings.timing, nowSeconds());
     DestroyWindow(settingsWindow);
@@ -694,6 +863,13 @@ void paintTimer(HWND window, HDC dc, const RECT& bounds) {
     const LONG height = area.bottom - area.top;
     if (width <= 0 || height <= 0 || !RectVisible(dc, &area)) return;
 
+    const auto saved = SaveDC(dc);
+    if (saved && BeginPath(dc)) {
+        RoundRect(dc, area.left, area.top, area.right, area.bottom, scaled(32, dpi), scaled(32, dpi));
+        EndPath(dc);
+        SelectClipPath(dc, RGN_AND);
+    }
+
     const HDC panel = CreateCompatibleDC(dc);
     const auto bitmap = CreateCompatibleBitmap(dc, width, height);
     if (panel && bitmap) {
@@ -708,6 +884,7 @@ void paintTimer(HWND window, HDC dc, const RECT& bounds) {
     }
     if (bitmap) DeleteObject(bitmap);
     if (panel) DeleteDC(panel);
+    if (saved) RestoreDC(dc, saved);
 }
 
 void paintAlert(HWND window, HDC dc, const RECT& bounds) {
@@ -791,9 +968,9 @@ LRESULT CALLBACK mainProc(HWND window, UINT message, WPARAM wp, LPARAM lp) {
     }
     switch (message) {
     case WM_CREATE:
-        control(window, L"BUTTON", L"开始", WS_TABSTOP | BS_PUSHBUTTON, toggleId, 0, 0, 96, 37);
-        control(window, L"BUTTON", L"重置", WS_TABSTOP | BS_PUSHBUTTON, resetId, 0, 0, 96, 37);
-        control(window, L"BUTTON", L"设置", WS_TABSTOP | BS_PUSHBUTTON, settingsId, 0, 0, 96, 37);
+        roundedButton(window, L"开始", toggleId, 0, 0, 105, 40);
+        roundedButton(window, L"重置", resetId, 0, 0, 105, 40);
+        roundedButton(window, L"设置", settingsId, 0, 0, 105, 40);
         return 0;
     case WM_GETMINMAXINFO: {
         auto& sizes = *reinterpret_cast<MINMAXINFO*>(lp);
@@ -827,6 +1004,8 @@ LRESULT CALLBACK mainProc(HWND window, UINT message, WPARAM wp, LPARAM lp) {
         return TRUE;
     case WM_ERASEBKGND:
         return 1;
+    case WM_DRAWITEM:
+        return paintButton(window, *reinterpret_cast<const DRAWITEMSTRUCT*>(lp));
     case WM_PAINT:
         paintWindow(window, paintTimer);
         return 0;
@@ -910,28 +1089,50 @@ LRESULT CALLBACK settingsProc(HWND window, UINT message, WPARAM wp, LPARAM lp) {
     switch (message) {
     case WM_CREATE: {
         SetWindowLongPtrW(window, GWLP_USERDATA, static_cast<LONG_PTR>(GetDpiForWindow(window)));
-        for (int i = 0; i < static_cast<int>(fieldLabels.size()); ++i) {
-            const int y = 19 + i * 38;
-            control(window, L"STATIC", fieldLabels[i], SS_CENTERIMAGE, 0, 20, y, 355, 24);
-            auto edit = control(window, L"EDIT", L"", WS_TABSTOP | ES_NUMBER | ES_AUTOHSCROLL,
-                                firstFieldId + i, 384, y, 153, 25, WS_EX_CLIENTEDGE);
+        const auto dpi = GetDpiForWindow(window);
+        for (const auto& row : settingsRows) {
+            const int labelX = row.x < 300 ? 41 : 393;
+            control(window, L"STATIC", row.label, SS_NOPREFIX | SS_CENTERIMAGE, 0,
+                    labelX, row.y, row.x - labelX - 8, row.id == 207 ? 20 : 32);
+            const auto edit = settingsEdit(window, row, ES_NUMBER);
             SendMessageW(edit, EM_SETLIMITTEXT, 4, 0);
         }
-        control(window, L"STATIC", L"背景类型", SS_CENTERIMAGE, 0, 20, 285, 100, 25);
         const auto mode = control(window, L"COMBOBOX", L"", WS_TABSTOP | CBS_DROPDOWNLIST,
-                                  imageModeId, 118, 285, 97, 156);
+                                  imageModeId, 490, 153, 88, 123);
         SendMessageW(mode, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"渐变"));
         SendMessageW(mode, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"图片"));
-        control(window, L"EDIT", L"", WS_TABSTOP | ES_AUTOHSCROLL, imagePathId, 227, 285, 233, 25,
-                WS_EX_CLIENTEDGE);
-        control(window, L"BUTTON", L"浏览…", WS_TABSTOP | BS_PUSHBUTTON, browseId, 470, 283, 67, 28);
+        const auto path = settingsEdit(window, pathField, 0);
+        SendMessageW(path, EM_SETCUEBANNER, FALSE, reinterpret_cast<LPARAM>(L"图片路径或 URL"));
+        roundedButton(window, L"浏览…", browseId, 519, 200, 59, 32);
         control(window, L"BUTTON", L"登录 Windows 时启动", WS_TABSTOP | BS_AUTOCHECKBOX,
-                startupId, 20, 330, 517, 28);
-        control(window, L"BUTTON", L"取消", WS_TABSTOP | BS_PUSHBUTTON, IDCANCEL, 277, 377, 80, 32);
-        control(window, L"BUTTON", L"保存", WS_TABSTOP | BS_DEFPUSHBUTTON, saveId, 367, 377, 80, 32);
-        control(window, L"BUTTON", L"应用并重置", WS_TABSTOP | BS_PUSHBUTTON, applyId, 457, 377, 80, 32);
+                startupId, 393, 303, 185, 24);
+        roundedButton(window, L"取消", IDCANCEL, 305, 373, 77, 33);
+        roundedButton(window, L"应用并重置", applyId, 390, 373, 108, 33);
+        roundedButton(window, L"保存", saveId, 506, 373, 90, 33);
+        updateSettingsFont(window, dpi);
         return 0;
     }
+    case DM_GETDEFID:
+        return MAKELRESULT(saveId, DC_HASDEFID);
+    case WM_DRAWITEM:
+        return paintButton(window, *reinterpret_cast<const DRAWITEMSTRUCT*>(lp));
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_PAINT:
+        paintWindow(window, paintSettings);
+        return 0;
+    case WM_CTLCOLOREDIT:
+    case WM_CTLCOLORSTATIC: {
+        const auto dc = reinterpret_cast<HDC>(wp);
+        const auto child = reinterpret_cast<HWND>(lp);
+        const auto color = IsWindowEnabled(child) ? paper : surface;
+        SetTextColor(dc, ink);
+        SetBkColor(dc, color);
+        SetDCBrushColor(dc, color);
+        return reinterpret_cast<LRESULT>(GetStockObject(DC_BRUSH));
+    }
+    case WM_CTLCOLORBTN:
+        return reinterpret_cast<LRESULT>(GetStockObject(WHITE_BRUSH));
     case WM_DPICHANGED: {
         const auto oldDpi = static_cast<int>(GetWindowLongPtrW(window, GWLP_USERDATA));
         const auto dpi = static_cast<int>(LOWORD(wp));
@@ -948,10 +1149,22 @@ LRESULT CALLBACK settingsProc(HWND window, UINT message, WPARAM wp, LPARAM lp) {
                     MulDiv(bounds.bottom - bounds.top, dpi, oldDpi), TRUE);
             }
             SetWindowLongPtrW(window, GWLP_USERDATA, dpi);
+            updateSettingsFont(window, static_cast<UINT>(dpi));
+            InvalidateRect(window, nullptr, FALSE);
         }
         return 0;
     }
     case WM_COMMAND:
+        if (HIWORD(wp) == EN_SETFOCUS || HIWORD(wp) == EN_KILLFOCUS) {
+            const auto edit = reinterpret_cast<HWND>(lp);
+            RECT bounds{};
+            GetWindowRect(edit, &bounds);
+            MapWindowPoints(HWND_DESKTOP, window, reinterpret_cast<POINT*>(&bounds), 2);
+            const auto dpi = GetDpiForWindow(window);
+            InflateRect(&bounds, scaled(10, dpi), scaled(7, dpi));
+            InvalidateRect(window, &bounds, FALSE);
+            return 0;
+        }
         switch (LOWORD(wp)) {
         case imageModeId:
             if (HIWORD(wp) == CBN_SELCHANGE) enableImageControls(window);
@@ -975,6 +1188,7 @@ LRESULT CALLBACK settingsProc(HWND window, UINT message, WPARAM wp, LPARAM lp) {
         DestroyWindow(window);
         return 0;
     case WM_DESTROY:
+        if (const auto font = RemovePropW(window, settingsFontKey)) DeleteObject(font);
         app->settingsWindow = nullptr;
         if (IsWindow(app->window)) {
             EnableWindow(app->window, TRUE);
@@ -988,10 +1202,12 @@ LRESULT CALLBACK settingsProc(HWND window, UINT message, WPARAM wp, LPARAM lp) {
 LRESULT CALLBACK alertProc(HWND window, UINT message, WPARAM wp, LPARAM lp) {
     switch (message) {
     case WM_CREATE:
-        control(window, L"BUTTON", L"开始休息", BS_PUSHBUTTON, restId, 92, 105, 134, 36);
+        roundedButton(window, L"开始休息", restId, 92, 103, 134, 39, 0);
         return 0;
     case WM_ERASEBKGND:
         return 1;
+    case WM_DRAWITEM:
+        return paintButton(window, *reinterpret_cast<const DRAWITEMSTRUCT*>(lp));
     case WM_PAINT:
         paintWindow(window, paintAlert);
         return 0;
@@ -1085,6 +1301,7 @@ int run(HINSTANCE instance, bool startup) {
 }  // namespace
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
+    InitCommonControls();
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     int count = 0;
     auto args = CommandLineToArgvW(GetCommandLineW(), &count);

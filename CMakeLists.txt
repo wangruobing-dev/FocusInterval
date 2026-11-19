@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(FocusInterval VERSION 1.0.0 LANGUAGES CXX)
+project(FocusInterval VERSION 1.1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -21,7 +21,7 @@ if(WIN32)
         target_link_options(FocusInterval PRIVATE -municode -static)
     endif()
     install(TARGETS FocusInterval RUNTIME DESTINATION .)
-    install(FILES README.md DESTINATION .)
+    install(FILES README.md README.zh-CN.md CHANGELOG.md DESTINATION .)
     install(FILES scripts/Import-TimeManagement.ps1 scripts/read-legacy-profile.cjs DESTINATION scripts)
 endif()
 

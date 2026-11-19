@@ -1,47 +1,64 @@
 # FocusInterval
 
-FocusInterval 是一个轻量 Windows 专注计时器。它使用 C++20 和 Win32，应用包无需附带浏览器或 .NET 运行时。
+[简体中文](README.zh-CN.md)
 
-## 使用
+FocusInterval is a lightweight focus timer for 64-bit Windows 10 and 11. It is built with C++20 and Win32 and ships as a portable executable.
 
-- 解压便携包，双击 `FocusInterval.exe`。关闭主窗口会缩到托盘，计时和提醒继续运行。要结束应用，使用托盘菜单的「退出」。
-- 开始计时后可以暂停、恢复或重置。首个小休点之后，主倒计时继续显示负数，并继续按小休周期提醒。
-- 随机闭眼提醒与周期小休均可在弹窗中开始休息。三分钟未处理会自动进入休息。休息期间暂停专注计时，结束后恢复休息前的运行状态。
-- 设置中的「距下次小休不超过多少分钟时，跳过闭眼提醒」默认为 5 分钟。输入 0 可关闭提前避让。两种提醒同时到期时优先显示小休。
-- 「登录 Windows 时启动」默认关闭。开启后，应用在当前用户登录后启动到托盘。移动 EXE 后，可在新位置打开应用并重新开启自启。删除便携版之前可先关闭这个开关。
-- 背景支持渐变和图片，计时器透明度可调。设置保存在 `%LOCALAPPDATA%\FocusInterval`。
+## What's new
 
-## 本地构建
+- Rounded buttons and a rounded timer panel. The Start/Pause button stands out from Reset and Settings.
+- Settings are grouped into Timing & reminders, Appearance, and Startup. Save is available with Enter.
 
-适用于 Windows 10/11 x64。安装 Visual Studio 2022 Build Tools 的「使用 C++ 的桌面开发」工作负载和 Windows SDK，以及 CMake 3.22 或更新版本。在项目目录执行：
+## Run the portable app
+
+1. Extract `FocusInterval-win-x64.zip` to a folder you intend to keep.
+2. If FocusInterval is already running, choose **退出** (Exit) from its system tray menu.
+3. Start `FocusInterval.exe`. The app interface is in Simplified Chinese.
+
+Closing the window keeps the timer and reminders active in the system tray. To stop the app completely, use **退出** in the tray menu.
+
+### Timer and reminders
+
+- Start, pause, resume, or reset a session. The countdown goes negative after the first short-break interval, while the total focus time and recurring break reminders continue.
+- The app shows random eye-rest reminders and scheduled short-break reminders. Click a reminder to start resting. After three minutes without a response, the rest screen opens automatically. Focus time pauses during the rest and resumes if it was running before.
+- By default, an eye-rest reminder is skipped when the next short break is five minutes away or closer. Set the threshold to `0` to disable early suppression. If both reminders are due together, the short break takes priority.
+- Adjust the timer opacity, choose a gradient or image background, or enable **登录 Windows 时启动** (Start at Windows sign-in). Start at sign-in is off by default and opens to the tray when enabled.
+
+### Upgrade or move FocusInterval
+
+FocusInterval stores settings in `%LOCALAPPDATA%\FocusInterval`, so switching between portable builds does not require importing those settings. If you move the executable to a new folder and use sign-in startup, turn the startup option off and save, then turn it on and save again to register the new path.
+
+### Import settings from Time Management
+
+Exit both apps through their tray menus or quit commands. In the extracted FocusInterval directory, run:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\Import-TimeManagement.ps1
+```
+
+The script uses the installed legacy Electron runtime to read a temporary copy of the old settings. It imports timing values, opacity, and compatible image backgrounds. Video backgrounds are converted to the default gradient. Existing FocusInterval settings are backed up before replacement. Start FocusInterval again to load the imported settings.
+
+## Build and package
+
+Install Visual Studio 2022 Build Tools with the Desktop development with C++ workload, a Windows SDK, and CMake 3.22 or newer. Run these commands in the repository:
 
 ```powershell
 cmake -S . -B build -G "Visual Studio 17 2022" -A x64
 cmake --build build --config Release
 ctest --test-dir build -C Release --output-on-failure
 cmake --install build --config Release --prefix dist
-Compress-Archive -LiteralPath dist/FocusInterval.exe,dist/README.md,dist/scripts -DestinationPath dist/FocusInterval-win-x64.zip -Force
+Compress-Archive -LiteralPath dist/FocusInterval.exe,dist/README.md,dist/README.zh-CN.md,dist/CHANGELOG.md,dist/scripts -DestinationPath dist/FocusInterval-win-x64.zip -Force
 ```
 
-构建产物位于 `dist`。应用使用 Windows 自带的图像解码器，Release 版静态链接 C++ 运行时。
+The ZIP includes both guides and the migration scripts. Release builds link the C++ runtime statically and use Windows image decoders.
 
-## 从 Time Management 迁移设置
+## Publish on GitHub
 
-先退出 FocusInterval 和旧版，确保旧版已把设置写盘。在仓库目录或便携包解压目录运行：
-
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\Import-TimeManagement.ps1
-```
-
-脚本读取旧版 Electron 配置的临时副本，导入计时参数、透明度和背景。视频背景会转为默认渐变。已有 FocusInterval 设置将先备份。迁移使用旧版 Electron，正常运行新版只需要 FocusInterval.exe。
-
-## 上传到 GitHub
-
-在 GitHub 创建同名空仓库，复制其 HTTPS 或 SSH 地址后执行：
+Create an empty repository on GitHub and add its HTTPS or SSH URL as a remote:
 
 ```powershell
-git remote add origin <仓库地址>
+git remote add origin <repository-url>
 git push -u origin main
 ```
 
-便携 ZIP 可以单独上传到 GitHub Releases。不要把本机配置或构建目录提交到仓库。
+Attach the portable ZIP to a GitHub Release. Build output and local app settings stay out of source control.
