@@ -1,0 +1,1129 @@
+#include "settings.h"
+#include "timer.h"
+
+#include <windows.h>
+#include <commdlg.h>
+#include <shellapi.h>
+#include <wincodec.h>
+#include <winhttp.h>
+#include <wrl/client.h>
+
+#include <algorithm>
+#include <array>
+#include <utility>
+#include <cstdint>
+#include <cwchar>
+#include <filesystem>
+#include <iterator>
+#include <random>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace {
+
+using Microsoft::WRL::ComPtr;
+using focus::Reminder;
+using focus::State;
+using focus::Settings;
+using focus::Timer;
+using Seconds = std::int64_t;
+
+constexpr wchar_t mainClass[] = L"FocusInterval.Main";
+constexpr wchar_t settingsClass[] = L"FocusInterval.Settings";
+constexpr wchar_t alertClass[] = L"FocusInterval.Alert";
+constexpr wchar_t restClass[] = L"FocusInterval.Rest";
+constexpr wchar_t instanceMutex[] = L"Local\\FocusInterval.Main.1";
+constexpr wchar_t startupKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+constexpr wchar_t startupName[] = L"FocusInterval";
+constexpr UINT trayMessage = WM_APP + 1;
+constexpr UINT showMessage = WM_APP + 2;
+constexpr UINT autoStoppedMessage = WM_APP + 3;
+constexpr UINT_PTR wakeTimer = 1;
+constexpr int toggleId = 101;
+constexpr int resetId = 102;
+constexpr int settingsId = 103;
+constexpr int exitId = 104;
+constexpr int showId = 105;
+constexpr int restId = 106;
+constexpr int firstFieldId = 201;
+constexpr int imageModeId = 208;
+constexpr int imagePathId = 209;
+constexpr int browseId = 210;
+constexpr int startupId = 211;
+constexpr int saveId = 212;
+constexpr int applyId = 213;
+
+Seconds nowSeconds() {
+    return static_cast<Seconds>(GetTickCount64() / 1000);
+}
+
+int scaled(int n, UINT dpi) {
+    return MulDiv(n, static_cast<int>(dpi), 96);
+}
+
+std::wstring timeText(Seconds seconds) {
+    const auto magnitude = seconds < 0 ? -seconds : seconds;
+    const auto hours = magnitude / 3600;
+    const auto minutes = magnitude % 3600 / 60;
+    const auto remainder = magnitude % 60;
+    wchar_t text[48]{};
+    if (hours) {
+        std::swprintf(text, std::size(text), L"%ls%02lld:%02lld:%02lld", seconds < 0 ? L"-" : L"",
+                   static_cast<long long>(hours), static_cast<long long>(minutes),
+                   static_cast<long long>(remainder));
+    } else {
+        std::swprintf(text, std::size(text), L"%ls%02lld:%02lld", seconds < 0 ? L"-" : L"",
+                   static_cast<long long>(minutes), static_cast<long long>(remainder));
+    }
+    return text;
+}
+
+std::wstring modulePath() {
+    std::wstring result(32768, L'\0');
+    const DWORD size = GetModuleFileNameW(nullptr, result.data(), static_cast<DWORD>(result.size()));
+    if (!size || size >= result.size()) return {};
+    result.resize(size);
+    return result;
+}
+
+bool startupEnabled() {
+    DWORD type = 0;
+    return RegGetValueW(HKEY_CURRENT_USER, startupKey, startupName, RRF_RT_REG_SZ,
+                        &type, nullptr, nullptr) == ERROR_SUCCESS;
+}
+
+bool writeStartup(bool enable) {
+    if (!enable) {
+        const auto result = RegDeleteKeyValueW(HKEY_CURRENT_USER, startupKey, startupName);
+        return result == ERROR_SUCCESS || result == ERROR_FILE_NOT_FOUND ||
+               result == ERROR_PATH_NOT_FOUND;
+    }
+    const auto path = modulePath();
+    if (path.empty()) return false;
+    const auto command = L"\"" + path + L"\" --startup";
+    return RegSetKeyValueW(HKEY_CURRENT_USER, startupKey, startupName, REG_SZ, command.c_str(),
+                          static_cast<DWORD>((command.size() + 1) * sizeof(wchar_t))) == ERROR_SUCCESS;
+}
+
+std::wstring controlText(HWND control) {
+    const int length = GetWindowTextLengthW(control);
+    std::wstring value(length + 1, L'\0');
+    GetWindowTextW(control, value.data(), length + 1);
+    value.resize(length);
+    return value;
+}
+
+bool webUrl(std::wstring_view value) {
+    return value.starts_with(L"https://") || value.starts_with(L"http://");
+}
+
+struct InternetHandle {
+    HINTERNET value = nullptr;
+    explicit InternetHandle(HINTERNET handle) : value(handle) {}
+    ~InternetHandle() { if (value) WinHttpCloseHandle(value); }
+    InternetHandle(const InternetHandle&) = delete;
+    InternetHandle& operator=(const InternetHandle&) = delete;
+    explicit operator bool() const { return value != nullptr; }
+};
+
+std::vector<BYTE> downloadImage(const std::wstring& url) {
+    URL_COMPONENTS components{};
+    components.dwStructSize = sizeof(components);
+    components.dwHostNameLength = components.dwUrlPathLength = components.dwExtraInfoLength =
+        components.dwUserNameLength = components.dwPasswordLength = static_cast<DWORD>(-1);
+    if (!WinHttpCrackUrl(url.c_str(), 0, 0, &components) || !components.dwHostNameLength ||
+        components.dwUserNameLength || components.dwPasswordLength) return {};
+
+    const std::wstring host(components.lpszHostName, components.dwHostNameLength);
+    std::wstring target = components.dwUrlPathLength
+        ? std::wstring(components.lpszUrlPath, components.dwUrlPathLength) : L"/";
+    if (components.dwExtraInfoLength) target.append(components.lpszExtraInfo, components.dwExtraInfoLength);
+    if (const auto fragment = target.find(L'#'); fragment != std::wstring::npos) target.resize(fragment);
+
+    InternetHandle session(WinHttpOpen(L"FocusInterval/1.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                                       WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
+    if (!session) return {};
+    WinHttpSetTimeouts(session.value, 2500, 2500, 2500, 2500);
+    InternetHandle connection(WinHttpConnect(session.value, host.c_str(), components.nPort, 0));
+    if (!connection) return {};
+    const DWORD flags = components.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0;
+    InternetHandle request(WinHttpOpenRequest(connection.value, L"GET", target.c_str(), nullptr,
+                                              WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags));
+    if (!request || !WinHttpSendRequest(request.value, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
+                                       WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
+        !WinHttpReceiveResponse(request.value, nullptr)) return {};
+    DWORD status = 0;
+    DWORD size = sizeof(status);
+    if (!WinHttpQueryHeaders(request.value, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                             WINHTTP_HEADER_NAME_BY_INDEX, &status, &size, WINHTTP_NO_HEADER_INDEX) ||
+        status != 200) return {};
+
+    std::vector<BYTE> bytes;
+    std::array<BYTE, 8192> buffer{};
+    const auto deadline = GetTickCount64() + 5000;
+    for (;;) {
+        DWORD read = 0;
+        if (GetTickCount64() >= deadline ||
+            !WinHttpReadData(request.value, buffer.data(), static_cast<DWORD>(buffer.size()), &read)) return {};
+        if (!read) return bytes;
+        if (bytes.size() + read > 32 * 1024 * 1024) return {};
+        bytes.insert(bytes.end(), buffer.begin(), buffer.begin() + read);
+    }
+}
+
+struct Image {
+    BITMAPINFO info{};
+    std::vector<BYTE> pixels;
+
+    bool load(const std::wstring& path) {
+        pixels.clear();
+        if (path.empty()) return true;
+        ComPtr<IWICImagingFactory> factory;
+        if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                    IID_PPV_ARGS(&factory)))) return false;
+        ComPtr<IWICBitmapDecoder> decoder;
+        ComPtr<IWICStream> stream;
+        std::vector<BYTE> bytes;
+        if (webUrl(path)) {
+            bytes = downloadImage(path);
+            if (bytes.empty() || FAILED(factory->CreateStream(&stream)) ||
+                FAILED(stream->InitializeFromMemory(bytes.data(), static_cast<DWORD>(bytes.size()))) ||
+                FAILED(factory->CreateDecoderFromStream(stream.Get(), nullptr, WICDecodeMetadataCacheOnDemand,
+                                                        &decoder))) return false;
+        } else if (FAILED(factory->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ,
+                                                            WICDecodeMetadataCacheOnDemand, &decoder))) {
+            return false;
+        }
+        ComPtr<IWICBitmapFrameDecode> frame;
+        UINT width = 0;
+        UINT height = 0;
+        if (FAILED(decoder->GetFrame(0, &frame)) || FAILED(frame->GetSize(&width, &height)) ||
+            !width || !height) return false;
+
+        ComPtr<IWICBitmapScaler> scaler;
+        IWICBitmapSource* source = frame.Get();
+        const UINT longest = (std::max)(width, height);
+        if (longest > 2560) {
+            width = (std::max)(1u, static_cast<UINT>(static_cast<std::uint64_t>(width) * 2560 / longest));
+            height = (std::max)(1u, static_cast<UINT>(static_cast<std::uint64_t>(height) * 2560 / longest));
+            if (FAILED(factory->CreateBitmapScaler(&scaler)) ||
+                FAILED(scaler->Initialize(source, width, height, WICBitmapInterpolationModeFant))) return false;
+            source = scaler.Get();
+        }
+
+        ComPtr<IWICFormatConverter> converter;
+        if (FAILED(factory->CreateFormatConverter(&converter)) ||
+            FAILED(converter->Initialize(source, GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone,
+                                         nullptr, 0, WICBitmapPaletteTypeCustom))) return false;
+        const UINT stride = width * 4;
+        const UINT length = stride * height;
+        pixels.resize(length);
+        if (FAILED(converter->CopyPixels(nullptr, stride, length, pixels.data()))) {
+            pixels.clear();
+            return false;
+        }
+        info.bmiHeader.biSize = sizeof(info.bmiHeader);
+        info.bmiHeader.biWidth = static_cast<LONG>(width);
+        info.bmiHeader.biHeight = -static_cast<LONG>(height);
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        info.bmiHeader.biCompression = BI_RGB;
+        return true;
+    }
+
+    void paint(HDC dc, const RECT& bounds) const {
+        const LONG width = bounds.right;
+        const LONG height = bounds.bottom;
+        if (width <= 0 || height <= 0) return;
+
+        if (!pixels.empty()) {
+            const LONG sourceWidth = info.bmiHeader.biWidth;
+            const LONG sourceHeight = -info.bmiHeader.biHeight;
+            const double scale = (std::max)(double(width) / sourceWidth, double(height) / sourceHeight);
+            const int drawnWidth = static_cast<int>(sourceWidth * scale + 0.5);
+            const int drawnHeight = static_cast<int>(sourceHeight * scale + 0.5);
+            SetStretchBltMode(dc, HALFTONE);
+            SetBrushOrgEx(dc, 0, 0, nullptr);
+            StretchDIBits(dc, (width - drawnWidth) / 2, (height - drawnHeight) / 2, drawnWidth, drawnHeight,
+                          0, 0, sourceWidth, sourceHeight, pixels.data(), &info, DIB_RGB_COLORS, SRCCOPY);
+            return;
+        }
+
+        const auto upper = RGB(102, 126, 234);
+        const auto middle = RGB(110, 100, 207);
+        const auto lower = RGB(118, 75, 162);
+        const auto point = [](LONG x, LONG y, COLORREF color) {
+            return TRIVERTEX{x, y, COLOR16(GetRValue(color) << 8), COLOR16(GetGValue(color) << 8),
+                             COLOR16(GetBValue(color) << 8), 0};
+        };
+        TRIVERTEX vertices[] = {point(0, 0, upper), point(width, 0, middle),
+                                point(0, height, middle), point(width, height, lower)};
+        GRADIENT_TRIANGLE triangles[] = {{0, 1, 2}, {1, 2, 3}};
+        GradientFill(dc, vertices, 4, triangles, 2, GRADIENT_FILL_TRIANGLE);
+    }
+};
+
+void textAt(HDC dc, std::wstring_view value, RECT bounds, int size, bool bold, COLORREF color,
+            UINT alignment = DT_CENTER | DT_VCENTER | DT_SINGLELINE) {
+    HFONT font = CreateFontW(-size, 0, 0, 0, bold ? FW_BOLD : FW_NORMAL, FALSE, FALSE, FALSE,
+                             DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                             CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Microsoft YaHei UI");
+    const auto old = font ? SelectObject(dc, font) : nullptr;
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, color);
+    DrawTextW(dc, value.data(), static_cast<int>(value.size()), &bounds, alignment | DT_NOPREFIX);
+    if (font) {
+        SelectObject(dc, old);
+        DeleteObject(font);
+    }
+}
+
+void fill(HDC dc, RECT bounds, COLORREF color) {
+    const auto brush = CreateSolidBrush(color);
+    if (brush) {
+        FillRect(dc, &bounds, brush);
+        DeleteObject(brush);
+    }
+}
+
+LRESULT CALLBACK mainProc(HWND, UINT, WPARAM, LPARAM);
+LRESULT CALLBACK settingsProc(HWND, UINT, WPARAM, LPARAM);
+LRESULT CALLBACK alertProc(HWND, UINT, WPARAM, LPARAM);
+LRESULT CALLBACK restProc(HWND, UINT, WPARAM, LPARAM);
+
+struct Application {
+    HINSTANCE instance;
+    HWND window = nullptr;
+    HWND settingsWindow = nullptr;
+    HWND alertWindow = nullptr;
+    std::vector<HWND> restWindows;
+    Settings settings;
+    std::mt19937 random{std::random_device{}()};
+    Timer timer;
+    Image background;
+    bool backgroundLoaded = false;
+    bool trayActive = false;
+    Reminder shownReminder = Reminder::none;
+    State shownState = State::paused;
+    UINT taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
+
+    explicit Application(HINSTANCE handle)
+        : instance(handle), settings(focus::loadSettings()),
+          timer(settings.timing, [this](int low, int high) {
+              return std::uniform_int_distribution<int>(low, high)(random);
+          }) {
+        timer.reset(settings.timing, nowSeconds());
+    }
+
+    void ensureBackground() {
+        if (backgroundLoaded) return;
+        backgroundLoaded = true;
+        background.load(settings.imagePath);
+    }
+
+    void show() {
+        ensureBackground();
+        if (IsIconic(window)) {
+            ShowWindow(window, SW_RESTORE);
+        }
+        // Startup launchers can override the first ShowWindow call.
+        SetWindowPos(window, nullptr, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_SHOWWINDOW);
+        SetForegroundWindow(settingsWindow ? settingsWindow : window);
+    }
+
+    bool updateStartupAndSettings(const Settings& edited, bool startup) {
+        const bool before = startupEnabled();
+        if (before != startup && !writeStartup(startup)) {
+            MessageBoxW(settingsWindow, L"无法更改登录自启，请检查 Windows 设置。", L"FocusInterval",
+                        MB_OK | MB_ICONERROR);
+            return false;
+        }
+        try {
+            focus::saveSettings(edited);
+        } catch (...) {
+            if (before != startup && !writeStartup(before)) {
+                MessageBoxW(settingsWindow, L"保存失败，无法恢复原来的登录自启状态。", L"FocusInterval",
+                            MB_OK | MB_ICONERROR);
+                return false;
+            }
+            MessageBoxW(settingsWindow, L"无法保存设置。", L"FocusInterval", MB_OK | MB_ICONERROR);
+            return false;
+        }
+        return true;
+    }
+
+    NOTIFYICONDATAW trayData(UINT flags) const {
+        NOTIFYICONDATAW data{};
+        data.cbSize = sizeof(data);
+        data.hWnd = window;
+        data.uID = 1;
+        data.uFlags = flags;
+        return data;
+    }
+
+    bool addTray() {
+        auto data = trayData(NIF_ICON | NIF_TIP | NIF_MESSAGE);
+        data.uCallbackMessage = trayMessage;
+        data.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+        lstrcpynW(data.szTip, L"FocusInterval", static_cast<int>(std::size(data.szTip)));
+        trayActive = Shell_NotifyIconW(NIM_ADD, &data) != FALSE;
+        return trayActive;
+    }
+
+    void notify(const wchar_t* title, const wchar_t* body) const {
+        if (!trayActive) return;
+        auto data = trayData(NIF_INFO);
+        lstrcpynW(data.szInfoTitle, title, static_cast<int>(std::size(data.szInfoTitle)));
+        lstrcpynW(data.szInfo, body, static_cast<int>(std::size(data.szInfo)));
+        data.dwInfoFlags = NIIF_INFO;
+        Shell_NotifyIconW(NIM_MODIFY, &data);
+    }
+
+    void closeAlert() {
+        if (alertWindow) DestroyWindow(alertWindow);
+    }
+
+    void showAlert(Reminder kind);
+    void showRest();
+    void update();
+    void openSettings();
+    void acceptSettings(bool apply);
+
+    void layoutMain() const {
+        RECT bounds{};
+        GetClientRect(window, &bounds);
+        const auto dpi = GetDpiForWindow(window);
+        const int width = scaled(96, dpi);
+        const int gap = scaled(12, dpi);
+        const int x = (bounds.right - (width * 3 + gap * 2)) / 2;
+        for (int i = 0; i < 3; ++i) {
+            MoveWindow(GetDlgItem(window, toggleId + i), x + i * (width + gap), scaled(25, dpi),
+                       width, scaled(37, dpi), TRUE);
+        }
+    }
+
+    void closeRest() {
+        for (auto overlay : restWindows) DestroyWindow(overlay);
+        restWindows.clear();
+    }
+
+    void schedule(Seconds now) const {
+        KillTimer(window, wakeTimer);
+        auto wake = timer.nextWake(now);
+        if ((IsWindowVisible(window) && !IsIconic(window) && timer.state() == State::running) ||
+            !restWindows.empty()) {
+            if (!wake || *wake > now + 1) wake = now + 1;
+        }
+        if (wake) {
+            const Seconds until = (std::max)(Seconds{0}, *wake - now);
+            const Seconds milliseconds = until * 1000 - static_cast<Seconds>(GetTickCount64() % 1000);
+            SetTimer(window, wakeTimer, static_cast<UINT>(std::clamp(milliseconds, Seconds{10},
+                                                                    Seconds{USER_TIMER_MAXIMUM})),
+                     nullptr);
+        }
+    }
+};
+
+Application* app = nullptr;
+
+HWND control(HWND owner, const wchar_t* kind, const wchar_t* title, DWORD style, int id,
+             int x, int y, int width, int height, DWORD extended = 0) {
+    const auto dpi = GetDpiForWindow(owner);
+    auto child = CreateWindowExW(extended, kind, title, WS_CHILD | WS_VISIBLE | style, scaled(x, dpi),
+                                 scaled(y, dpi), scaled(width, dpi), scaled(height, dpi), owner,
+                                 reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), app->instance, nullptr);
+    SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)), TRUE);
+    return child;
+}
+
+
+void Application::showAlert(Reminder kind) {
+    closeAlert();
+    const auto monitor = MonitorFromWindow(window, MONITOR_DEFAULTTOPRIMARY);
+    MONITORINFO info{sizeof(info)};
+    if (GetMonitorInfoW(monitor, &info)) {
+        const UINT dpi = GetDpiForWindow(window);
+        const int width = scaled(320, dpi);
+        const int height = scaled(165, dpi);
+        const int gap = scaled(12, dpi);
+        alertWindow = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            alertClass, L"FocusInterval 提醒", WS_POPUP | WS_BORDER, info.rcWork.right - width - gap,
+            info.rcWork.bottom - height - gap, width, height, nullptr, nullptr, instance, nullptr);
+        if (alertWindow) {
+            ShowWindow(alertWindow, SW_SHOWNOACTIVATE);
+            return;
+        }
+    }
+
+    if (kind == Reminder::eye) {
+        notify(L"闭眼提醒", L"该闭眼休息一下了。");
+    } else {
+        notify(L"小休提醒", L"小休时间到了。");
+    }
+}
+
+BOOL CALLBACK createRestWindow(HMONITOR monitor, HDC, LPRECT, LPARAM param) {
+    auto& application = *reinterpret_cast<Application*>(param);
+    MONITORINFO info{sizeof(info)};
+    if (!GetMonitorInfoW(monitor, &info)) return TRUE;
+    const auto& bounds = info.rcMonitor;
+    const auto overlay = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+        restClass, L"FocusInterval 休息中", WS_POPUP, bounds.left, bounds.top,
+        bounds.right - bounds.left, bounds.bottom - bounds.top, nullptr, nullptr,
+        application.instance, nullptr);
+    if (overlay) {
+        application.restWindows.push_back(overlay);
+        SetWindowPos(overlay, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE |
+                     SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOOWNERZORDER);
+    }
+    return TRUE;
+}
+
+void Application::showRest() {
+    if (!restWindows.empty()) return;
+    const auto monitor = MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTOPRIMARY);
+    EnumDisplayMonitors(nullptr, nullptr, createRestWindow, reinterpret_cast<LPARAM>(this));
+    const auto active = std::find_if(restWindows.begin(), restWindows.end(), [&](HWND overlay) {
+        return MonitorFromWindow(overlay, MONITOR_DEFAULTTONULL) == monitor;
+    });
+    if (active != restWindows.end()) {
+        SetWindowPos(*active, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+        SetForegroundWindow(*active);
+    }
+}
+
+RECT timerPanel(const RECT& bounds, UINT dpi);
+
+void Application::update() {
+    auto now = nowSeconds();
+    timer.advance(now);
+    const State current = timer.state();
+    const Reminder pending = timer.reminder();
+    if (pending != shownReminder) {
+        shownReminder = pending;
+        if (pending == Reminder::none) closeAlert();
+        else showAlert(pending);
+    }
+    if (current == State::resting) {
+        showRest();
+        for (auto overlay : restWindows) {
+            RECT updateRect{};
+            GetClientRect(overlay, &updateRect);
+            const LONG center = updateRect.bottom / 2;
+            const auto dpi = GetDpiForWindow(overlay);
+            updateRect.top = center - scaled(12, dpi);
+            updateRect.bottom = center + scaled(78, dpi);
+            InvalidateRect(overlay, &updateRect, FALSE);
+        }
+    } else if (!restWindows.empty()) {
+        closeRest();
+    }
+
+    if (current != shownState) {
+        shownState = current;
+        const auto button = GetDlgItem(window, toggleId);
+        SetWindowTextW(button, current == State::running ? L"暂停" : L"开始");
+        EnableWindow(button, current != State::resting);
+        EnableWindow(GetDlgItem(window, resetId), current != State::resting);
+    }
+    if (IsWindowVisible(window) && !IsIconic(window)) {
+        RECT bounds{};
+        GetClientRect(window, &bounds);
+        const auto panel = timerPanel(bounds, GetDpiForWindow(window));
+        InvalidateRect(window, &panel, FALSE);
+    }
+    if (timer.takeAutoStopped()) {
+        PostMessageW(window, autoStoppedMessage, 0, 0);
+    }
+    now = nowSeconds();
+    schedule(now);
+}
+
+constexpr std::array<const wchar_t*, 7> fieldLabels{
+    L"闭眼提醒最短间隔（分钟）", L"闭眼提醒最长间隔（分钟）", L"小休间隔（分钟）",
+    L"休息时长（秒）", L"无操作自动停止（分钟）", L"计时器不透明度（%）",
+    L"提前跳过闭眼提醒（分钟，0 为关闭）"
+};
+
+void enableImageControls(HWND window) {
+    const bool enabled = SendDlgItemMessageW(window, imageModeId, CB_GETCURSEL, 0, 0) == 1;
+    EnableWindow(GetDlgItem(window, imagePathId), enabled);
+    EnableWindow(GetDlgItem(window, browseId), enabled);
+}
+
+void writeSettingsControls(HWND window) {
+    const auto& stored = app->settings;
+    const auto& t = stored.timing;
+    const std::array values{t.eyeMin, t.eyeMax, t.breakMinutes, t.restSeconds, t.idleMinutes,
+                            stored.opacity, t.skipEyeMinutes};
+    for (int i = 0; i < static_cast<int>(values.size()); ++i) {
+        SetDlgItemInt(window, firstFieldId + i, static_cast<UINT>(values[i]), FALSE);
+    }
+    SendDlgItemMessageW(window, imageModeId, CB_SETCURSEL, stored.imagePath.empty() ? 0 : 1, 0);
+    SetDlgItemTextW(window, imagePathId, stored.imagePath.c_str());
+    CheckDlgButton(window, startupId, startupEnabled() ? BST_CHECKED : BST_UNCHECKED);
+    enableImageControls(window);
+}
+
+void Application::openSettings() {
+    if (settingsWindow) {
+        SetForegroundWindow(settingsWindow);
+        return;
+    }
+    RECT parent{};
+    GetWindowRect(window, &parent);
+    const UINT dpi = GetDpiForWindow(window);
+    constexpr DWORD style = WS_CAPTION | WS_SYSMENU;
+    constexpr DWORD exStyle = WS_EX_DLGMODALFRAME | WS_EX_CONTROLPARENT;
+    RECT bounds{0, 0, scaled(560, dpi), scaled(428, dpi)};
+    AdjustWindowRectExForDpi(&bounds, style, FALSE, exStyle, dpi);
+    const int width = bounds.right - bounds.left;
+    const int height = bounds.bottom - bounds.top;
+    settingsWindow = CreateWindowExW(exStyle, settingsClass, L"FocusInterval 设置", style,
+        parent.left + ((parent.right - parent.left) - width) / 2,
+        parent.top + ((parent.bottom - parent.top) - height) / 2, width, height, window, nullptr,
+        instance, nullptr);
+    if (settingsWindow) {
+        writeSettingsControls(settingsWindow);
+        EnableWindow(window, FALSE);
+        ShowWindow(settingsWindow, SW_SHOW);
+        SetFocus(GetDlgItem(settingsWindow, firstFieldId));
+    }
+}
+
+void browseImage(HWND window) {
+    std::wstring filename(32768, L'\0');
+    OPENFILENAMEW choice{};
+    choice.lStructSize = sizeof(choice);
+    choice.hwndOwner = window;
+    choice.lpstrFilter = L"图片\0*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif;*.tiff;*.ico;*.webp;*.heic\0所有文件\0*.*\0";
+    choice.lpstrFile = filename.data();
+    choice.nMaxFile = static_cast<DWORD>(filename.size());
+    choice.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_DONTADDTORECENT;
+    if (GetOpenFileNameW(&choice)) SetDlgItemTextW(window, imagePathId, filename.c_str());
+}
+
+bool timingEqual(const focus::Timing& a, const focus::Timing& b) {
+    return a.eyeMin == b.eyeMin && a.eyeMax == b.eyeMax && a.breakMinutes == b.breakMinutes &&
+           a.restSeconds == b.restSeconds && a.idleMinutes == b.idleMinutes &&
+           a.skipEyeMinutes == b.skipEyeMinutes;
+}
+
+void Application::acceptSettings(bool apply) {
+    auto edited = settings;
+    auto& t = edited.timing;
+    const std::array fields{&t.eyeMin, &t.eyeMax, &t.breakMinutes, &t.restSeconds, &t.idleMinutes,
+                            &edited.opacity, &t.skipEyeMinutes};
+    for (int i = 0; i < static_cast<int>(fields.size()); ++i) {
+        BOOL translated = FALSE;
+        const auto value = GetDlgItemInt(settingsWindow, firstFieldId + i, &translated, FALSE);
+        if (!translated || value > 10000) {
+            MessageBoxW(settingsWindow, L"请输入有效的整数。", L"FocusInterval 设置", MB_OK | MB_ICONWARNING);
+            SetFocus(GetDlgItem(settingsWindow, firstFieldId + i));
+            return;
+        }
+        *fields[i] = static_cast<int>(value);
+    }
+    if (SendDlgItemMessageW(settingsWindow, imageModeId, CB_GETCURSEL, 0, 0) == 1) {
+        edited.imagePath = controlText(GetDlgItem(settingsWindow, imagePathId));
+        if (edited.imagePath.empty()) {
+            MessageBoxW(settingsWindow, L"请选择本地图片，或输入图片 URL。", L"FocusInterval 设置",
+                        MB_OK | MB_ICONWARNING);
+            return;
+        }
+    } else {
+        edited.imagePath.clear();
+    }
+    if (!focus::validSettings(edited)) {
+        MessageBoxW(settingsWindow, L"闭眼间隔为 1–60 分钟，最长间隔须大于最短间隔。小休为 1–600 分钟，"
+                    L"休息为 1–3600 秒，自动停止为 30–1440 分钟，不透明度为 10–95%。"
+                    L"请检查闭眼避让的分钟数。", L"FocusInterval 设置", MB_OK | MB_ICONWARNING);
+        return;
+    }
+
+    const bool newBackground = edited.imagePath != settings.imagePath;
+    Image picture;
+    if (newBackground && !picture.load(edited.imagePath)) {
+        MessageBoxW(settingsWindow, L"无法读取该图片。请选择 Windows 支持的图片，或检查 URL 是否可用。",
+                    L"FocusInterval 设置", MB_OK | MB_ICONWARNING);
+        return;
+    }
+    const bool startup = IsDlgButtonChecked(settingsWindow, startupId) == BST_CHECKED;
+    if (!updateStartupAndSettings(edited, startup)) return;
+
+    const bool reset = apply || !timingEqual(settings.timing, edited.timing);
+    settings = std::move(edited);
+    if (newBackground) {
+        InvalidateRect(window, nullptr, FALSE);
+        background = std::move(picture);
+        backgroundLoaded = true;
+    }
+    if (reset) timer.reset(settings.timing, nowSeconds());
+    DestroyWindow(settingsWindow);
+    update();
+}
+
+RECT timerPanel(const RECT& bounds, UINT dpi) {
+    const LONG gap = scaled(20, dpi);
+    const LONG width = (std::min)(bounds.right - 2 * gap, LONG(scaled(600, dpi)));
+    const LONG top = (std::max)(LONG(scaled(80, dpi)), (bounds.bottom - scaled(195, dpi)) / 2);
+    return RECT{(bounds.right - width) / 2, top, (bounds.right + width) / 2, top + scaled(195, dpi)};
+}
+
+void drawTimerDisplay(HDC dc, RECT area, UINT dpi) {
+    fill(dc, area, RGB(17, 21, 45));
+    const auto now = nowSeconds();
+    textAt(dc, L"倒计时", RECT{area.left, area.top + scaled(16, dpi), area.right,
+           area.top + scaled(40, dpi)}, scaled(17, dpi), false, RGB(221, 230, 252));
+    const auto remaining = app->timer.remaining(now);
+    const auto color = remaining <= 0 ? RGB(255, 170, 167) : RGB(255, 255, 255);
+    textAt(dc, timeText(remaining), RECT{area.left, area.top + scaled(42, dpi),
+           area.right, area.bottom - scaled(57, dpi)}, scaled(62, dpi), true, color);
+    const auto focus = L"总专注时间  " + timeText(app->timer.elapsed(now));
+    textAt(dc, focus, RECT{area.left, area.bottom - scaled(55, dpi), area.right,
+           area.bottom - scaled(18, dpi)}, scaled(20, dpi), false, RGB(229, 235, 255));
+}
+
+void paintTimer(HWND window, HDC dc, const RECT& bounds) {
+    const auto dpi = GetDpiForWindow(window);
+    app->background.paint(dc, bounds);
+    const auto area = timerPanel(bounds, dpi);
+    const LONG width = area.right - area.left;
+    const LONG height = area.bottom - area.top;
+    if (width <= 0 || height <= 0 || !RectVisible(dc, &area)) return;
+
+    const HDC panel = CreateCompatibleDC(dc);
+    const auto bitmap = CreateCompatibleBitmap(dc, width, height);
+    if (panel && bitmap) {
+        const auto old = SelectObject(panel, bitmap);
+        drawTimerDisplay(panel, RECT{0, 0, width, height}, dpi);
+        const auto alpha = static_cast<BYTE>(app->settings.opacity * 255 / 100);
+        AlphaBlend(dc, area.left, area.top, width, height, panel, 0, 0, width, height,
+                   BLENDFUNCTION{AC_SRC_OVER, 0, alpha, 0});
+        SelectObject(panel, old);
+    } else {
+        drawTimerDisplay(dc, area, dpi);
+    }
+    if (bitmap) DeleteObject(bitmap);
+    if (panel) DeleteDC(panel);
+}
+
+void paintAlert(HWND window, HDC dc, const RECT& bounds) {
+    const UINT dpi = GetDpiForWindow(window);
+    fill(dc, bounds, RGB(246, 248, 255));
+    const bool eye = app->shownReminder == Reminder::eye;
+    textAt(dc, eye ? L"闭眼提醒" : L"小休提醒", RECT{0, scaled(12, dpi), bounds.right,
+           scaled(41, dpi)}, scaled(21, dpi), true, RGB(27, 36, 63));
+    textAt(dc, eye ? L"闭眼休息一下，放松眼睛。" : L"小休时间到了，离开屏幕活动一下。",
+           RECT{0, scaled(46, dpi), bounds.right, scaled(67, dpi)}, scaled(15, dpi),
+           false, RGB(40, 48, 74));
+    textAt(dc, L"3 分钟内未处理将开始强制休息。", RECT{0, scaled(69, dpi), bounds.right,
+           scaled(90, dpi)}, scaled(14, dpi), false, RGB(65, 75, 98));
+}
+
+void paintRest(HWND window, HDC dc, const RECT& bounds) {
+    const UINT dpi = GetDpiForWindow(window);
+    fill(dc, bounds, RGB(15, 22, 42));
+    const LONG mid = bounds.bottom / 2;
+    const auto row = [&](int a, int b) {
+        return RECT{0, mid + scaled(a, dpi), bounds.right, mid + scaled(b, dpi)};
+    };
+    textAt(dc, L"休息中", row(-150, -79), scaled(49, dpi), true, RGB(252, 253, 255));
+    textAt(dc, L"请离开屏幕，活动一下身体，放松眼睛。", row(-63, -30), scaled(22, dpi), false,
+           RGB(218, 226, 247));
+    textAt(dc, timeText(app->timer.restRemaining(nowSeconds())), row(-12, 78), scaled(64, dpi),
+           true, RGB(252, 253, 255));
+    textAt(dc, L"倒计时结束后会自动回到计时器。", row(89, 120), scaled(17, dpi), false,
+           RGB(177, 190, 220));
+}
+
+using Painter = void (*)(HWND, HDC, const RECT&);
+
+void paintWindow(HWND window, Painter painter) {
+    PAINTSTRUCT paint{};
+    const HDC screen = BeginPaint(window, &paint);
+    RECT bounds{};
+    GetClientRect(window, &bounds);
+    const HDC memory = CreateCompatibleDC(screen);
+    const int width = paint.rcPaint.right - paint.rcPaint.left;
+    const int height = paint.rcPaint.bottom - paint.rcPaint.top;
+    const auto bitmap = width > 0 && height > 0 ? CreateCompatibleBitmap(screen, width, height) : nullptr;
+    if (memory && bitmap) {
+        const auto old = SelectObject(memory, bitmap);
+        SetViewportOrgEx(memory, -paint.rcPaint.left, -paint.rcPaint.top, nullptr);
+        painter(window, memory, bounds);
+        BitBlt(screen, paint.rcPaint.left, paint.rcPaint.top, width, height,
+               memory, paint.rcPaint.left, paint.rcPaint.top, SRCCOPY);
+        SelectObject(memory, old);
+    } else {
+        painter(window, screen, bounds);
+    }
+    if (bitmap) DeleteObject(bitmap);
+    if (memory) DeleteDC(memory);
+    EndPaint(window, &paint);
+}
+
+void trayMenu(HWND window) {
+    POINT point{};
+    if (!GetCursorPos(&point)) return;
+    const auto menu = CreatePopupMenu();
+    if (!menu) return;
+    AppendMenuW(menu, MF_STRING, showId, L"打开 FocusInterval");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, exitId, L"退出");
+    SetMenuDefaultItem(menu, showId, FALSE);
+    SetForegroundWindow(window);
+    const UINT command = TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_RETURNCMD,
+        point.x, point.y, 0, window, nullptr);
+    DestroyMenu(menu);
+    PostMessageW(window, WM_NULL, 0, 0);
+    if (command) PostMessageW(window, WM_COMMAND, command, 0);
+}
+
+
+LRESULT CALLBACK mainProc(HWND window, UINT message, WPARAM wp, LPARAM lp) {
+    if (message == app->taskbarCreated) {
+        app->addTray();
+        if (!app->trayActive && !IsWindowVisible(window)) app->show();
+        return 0;
+    }
+    switch (message) {
+    case WM_CREATE:
+        control(window, L"BUTTON", L"开始", WS_TABSTOP | BS_PUSHBUTTON, toggleId, 0, 0, 96, 37);
+        control(window, L"BUTTON", L"重置", WS_TABSTOP | BS_PUSHBUTTON, resetId, 0, 0, 96, 37);
+        control(window, L"BUTTON", L"设置", WS_TABSTOP | BS_PUSHBUTTON, settingsId, 0, 0, 96, 37);
+        return 0;
+    case WM_GETMINMAXINFO: {
+        auto& sizes = *reinterpret_cast<MINMAXINFO*>(lp);
+        const auto dpi = GetDpiForWindow(window);
+        sizes.ptMinTrackSize = POINT{scaled(445, dpi), scaled(370, dpi)};
+        return 0;
+    }
+    case WM_SIZE:
+        if (app->window) {
+            if (wp != SIZE_MINIMIZED) app->layoutMain();
+            app->schedule(nowSeconds());
+        }
+        return 0;
+    case WM_SHOWWINDOW:
+        if (app->window) app->schedule(nowSeconds());
+        return 0;
+    case WM_DPICHANGED: {
+        const auto& target = *reinterpret_cast<const RECT*>(lp);
+        SetWindowPos(window, nullptr, target.left, target.top, target.right - target.left,
+                     target.bottom - target.top, SWP_NOZORDER | SWP_NOACTIVATE);
+        return 0;
+    }
+    case WM_DISPLAYCHANGE:
+        if (!app->restWindows.empty()) {
+            app->closeRest();
+            app->showRest();
+        }
+        return 0;
+    case WM_POWERBROADCAST:
+        if (wp == PBT_APMRESUMEAUTOMATIC || wp == PBT_APMRESUMESUSPEND) app->update();
+        return TRUE;
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_PAINT:
+        paintWindow(window, paintTimer);
+        return 0;
+    case WM_TIMER:
+        if (wp == wakeTimer) app->update();
+        return 0;
+    case autoStoppedMessage:
+        if (IsWindowVisible(window) && !IsIconic(window) && IsWindowEnabled(window)) {
+            MessageBoxW(window, L"由于长时间没有用户交互，计时器已自动停止。", L"FocusInterval",
+                        MB_OK | MB_ICONINFORMATION);
+        } else {
+            app->notify(L"自动停止", L"由于长时间没有用户交互，计时器已自动停止。");
+        }
+        return 0;
+    case showMessage:
+        app->show();
+        app->update();
+        return 0;
+    case trayMessage:
+        app->timer.activity(nowSeconds());
+        if (lp == WM_RBUTTONUP || lp == WM_CONTEXTMENU) trayMenu(window);
+        if (lp == WM_LBUTTONUP || lp == WM_LBUTTONDBLCLK) {
+            app->show();
+            app->update();
+        }
+        return 0;
+    case WM_COMMAND:
+        switch (LOWORD(wp)) {
+        case toggleId: {
+            const auto now = nowSeconds();
+            app->timer.toggle(now);
+            app->update();
+            break;
+        }
+        case resetId:
+            if (MessageBoxW(window, L"重置倒计时和累计专注时间？", L"FocusInterval",
+                            MB_OKCANCEL | MB_ICONQUESTION) == IDOK) {
+                app->timer.reset(app->settings.timing, nowSeconds());
+                app->update();
+            }
+            break;
+        case restId:
+            app->timer.startRest(nowSeconds());
+            app->update();
+            break;
+        case settingsId:
+            app->openSettings();
+            break;
+        case exitId:
+            DestroyWindow(window);
+            break;
+        case showId:
+            app->show();
+            app->update();
+            break;
+        }
+        return 0;
+    case WM_CLOSE:
+        if (app->trayActive) {
+            ShowWindow(window, SW_HIDE);
+            app->schedule(nowSeconds());
+        } else {
+            DestroyWindow(window);
+        }
+        return 0;
+    case WM_DESTROY:
+        KillTimer(window, wakeTimer);
+        app->closeAlert();
+        app->closeRest();
+        if (app->trayActive) {
+            auto data = app->trayData(0);
+            Shell_NotifyIconW(NIM_DELETE, &data);
+        }
+        PostQuitMessage(0);
+        return 0;
+    }
+    return DefWindowProcW(window, message, wp, lp);
+}
+
+LRESULT CALLBACK settingsProc(HWND window, UINT message, WPARAM wp, LPARAM lp) {
+    switch (message) {
+    case WM_CREATE: {
+        SetWindowLongPtrW(window, GWLP_USERDATA, static_cast<LONG_PTR>(GetDpiForWindow(window)));
+        for (int i = 0; i < static_cast<int>(fieldLabels.size()); ++i) {
+            const int y = 19 + i * 38;
+            control(window, L"STATIC", fieldLabels[i], SS_CENTERIMAGE, 0, 20, y, 355, 24);
+            auto edit = control(window, L"EDIT", L"", WS_TABSTOP | ES_NUMBER | ES_AUTOHSCROLL,
+                                firstFieldId + i, 384, y, 153, 25, WS_EX_CLIENTEDGE);
+            SendMessageW(edit, EM_SETLIMITTEXT, 4, 0);
+        }
+        control(window, L"STATIC", L"背景类型", SS_CENTERIMAGE, 0, 20, 285, 100, 25);
+        const auto mode = control(window, L"COMBOBOX", L"", WS_TABSTOP | CBS_DROPDOWNLIST,
+                                  imageModeId, 118, 285, 97, 156);
+        SendMessageW(mode, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"渐变"));
+        SendMessageW(mode, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"图片"));
+        control(window, L"EDIT", L"", WS_TABSTOP | ES_AUTOHSCROLL, imagePathId, 227, 285, 233, 25,
+                WS_EX_CLIENTEDGE);
+        control(window, L"BUTTON", L"浏览…", WS_TABSTOP | BS_PUSHBUTTON, browseId, 470, 283, 67, 28);
+        control(window, L"BUTTON", L"登录 Windows 时启动", WS_TABSTOP | BS_AUTOCHECKBOX,
+                startupId, 20, 330, 517, 28);
+        control(window, L"BUTTON", L"取消", WS_TABSTOP | BS_PUSHBUTTON, IDCANCEL, 277, 377, 80, 32);
+        control(window, L"BUTTON", L"保存", WS_TABSTOP | BS_DEFPUSHBUTTON, saveId, 367, 377, 80, 32);
+        control(window, L"BUTTON", L"应用并重置", WS_TABSTOP | BS_PUSHBUTTON, applyId, 457, 377, 80, 32);
+        return 0;
+    }
+    case WM_DPICHANGED: {
+        const auto oldDpi = static_cast<int>(GetWindowLongPtrW(window, GWLP_USERDATA));
+        const auto dpi = static_cast<int>(LOWORD(wp));
+        const auto& target = *reinterpret_cast<const RECT*>(lp);
+        SetWindowPos(window, nullptr, target.left, target.top, target.right - target.left,
+                     target.bottom - target.top, SWP_NOZORDER | SWP_NOACTIVATE);
+        if (oldDpi > 0 && dpi != oldDpi) {
+            for (HWND child = GetWindow(window, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT)) {
+                RECT bounds{};
+                GetWindowRect(child, &bounds);
+                MapWindowPoints(nullptr, window, reinterpret_cast<POINT*>(&bounds), 2);
+                MoveWindow(child, MulDiv(bounds.left, dpi, oldDpi), MulDiv(bounds.top, dpi, oldDpi),
+                    MulDiv(bounds.right - bounds.left, dpi, oldDpi),
+                    MulDiv(bounds.bottom - bounds.top, dpi, oldDpi), TRUE);
+            }
+            SetWindowLongPtrW(window, GWLP_USERDATA, dpi);
+        }
+        return 0;
+    }
+    case WM_COMMAND:
+        switch (LOWORD(wp)) {
+        case imageModeId:
+            if (HIWORD(wp) == CBN_SELCHANGE) enableImageControls(window);
+            break;
+        case browseId:
+            browseImage(window);
+            break;
+        case IDOK:
+        case saveId:
+            app->acceptSettings(false);
+            break;
+        case applyId:
+            app->acceptSettings(true);
+            break;
+        case IDCANCEL:
+            DestroyWindow(window);
+            break;
+        }
+        return 0;
+    case WM_CLOSE:
+        DestroyWindow(window);
+        return 0;
+    case WM_DESTROY:
+        app->settingsWindow = nullptr;
+        if (IsWindow(app->window)) {
+            EnableWindow(app->window, TRUE);
+            if (IsWindowVisible(app->window)) SetForegroundWindow(app->window);
+        }
+        return 0;
+    }
+    return DefWindowProcW(window, message, wp, lp);
+}
+
+LRESULT CALLBACK alertProc(HWND window, UINT message, WPARAM wp, LPARAM lp) {
+    switch (message) {
+    case WM_CREATE:
+        control(window, L"BUTTON", L"开始休息", BS_PUSHBUTTON, restId, 92, 105, 134, 36);
+        return 0;
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_PAINT:
+        paintWindow(window, paintAlert);
+        return 0;
+    case WM_COMMAND:
+        if (LOWORD(wp) == restId) PostMessageW(app->window, WM_COMMAND, restId, 0);
+        return 0;
+    case WM_CLOSE:
+        return 0;
+    case WM_DESTROY:
+        app->alertWindow = nullptr;
+        return 0;
+    }
+    return DefWindowProcW(window, message, wp, lp);
+}
+
+LRESULT CALLBACK restProc(HWND window, UINT message, WPARAM wp, LPARAM lp) {
+    switch (message) {
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_PAINT:
+        paintWindow(window, paintRest);
+        return 0;
+    case WM_CHAR:
+    case WM_KEYDOWN:
+    case WM_KEYUP:
+    case WM_CONTEXTMENU:
+    case WM_CLOSE:
+        return 0;
+    }
+    return DefWindowProcW(window, message, wp, lp);
+}
+
+bool registerWindows(HINSTANCE instance) {
+    const std::pair<const wchar_t*, WNDPROC> classes[] = {
+        {mainClass, mainProc}, {settingsClass, settingsProc}, {alertClass, alertProc}, {restClass, restProc}};
+    for (const auto& [name, procedure] : classes) {
+        WNDCLASSEXW windowClass{};
+        windowClass.cbSize = sizeof(windowClass);
+        windowClass.style = CS_HREDRAW | CS_VREDRAW;
+        windowClass.lpfnWndProc = procedure;
+        windowClass.hInstance = instance;
+        windowClass.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+        windowClass.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        if (name == settingsClass) {
+            windowClass.hbrBackground = GetSysColorBrush(COLOR_BTNFACE);
+        }
+        windowClass.lpszClassName = name;
+        if (!RegisterClassExW(&windowClass)) return false;
+    }
+    return true;
+}
+
+int run(HINSTANCE instance, bool startup) {
+    Application application(instance);
+    app = &application;
+    if (!registerWindows(instance)) return 1;
+    const UINT dpi = GetDpiForSystem();
+    application.window = CreateWindowExW(0, mainClass, L"FocusInterval",
+        WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, scaled(760, dpi),
+        scaled(520, dpi), nullptr, nullptr, instance, nullptr);
+    if (!application.window) return 1;
+    app->layoutMain();
+    const bool tray = app->addTray();
+    if (!startup || !tray) app->show();
+    app->update();
+
+    MSG message{};
+    BOOL retrieved;
+    while ((retrieved = GetMessageW(&message, nullptr, 0, 0)) > 0) {
+        if (app->timer.state() == State::running &&
+            ((message.message >= WM_MOUSEFIRST && message.message <= WM_MOUSELAST) ||
+             (message.message >= WM_KEYFIRST && message.message <= WM_KEYLAST))) {
+            app->timer.activity(nowSeconds());
+        }
+        const auto dialog = app->settingsWindow;
+        if (dialog && IsDialogMessageW(dialog, &message)) continue;
+        if (message.message == WM_KEYDOWN && message.wParam == VK_TAB && IsWindowEnabled(app->window) &&
+            IsWindowVisible(app->window) && GetAncestor(message.hwnd, GA_ROOT) == app->window) {
+            auto child = GetFocus();
+            if (!IsChild(app->window, child)) child = nullptr;
+            const auto next = GetNextDlgTabItem(app->window, child, GetKeyState(VK_SHIFT) < 0);
+            if (next) SetFocus(next);
+            continue;
+        }
+        TranslateMessage(&message);
+        DispatchMessageW(&message);
+    }
+    return retrieved < 0 ? 1 : static_cast<int>(message.wParam);
+}
+
+}  // namespace
+
+int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    int count = 0;
+    auto args = CommandLineToArgvW(GetCommandLineW(), &count);
+    const bool startup = args && count == 2 && std::wstring_view(args[1]) == L"--startup";
+    if (args) LocalFree(args);
+
+    const HANDLE mutex = CreateMutexW(nullptr, FALSE, instanceMutex);
+    const DWORD mutexError = GetLastError();
+    if (!mutex) {
+        MessageBoxW(nullptr, L"无法检查 FocusInterval 的运行状态。", L"FocusInterval", MB_OK | MB_ICONERROR);
+        return 1;
+    }
+    if (mutexError == ERROR_ALREADY_EXISTS) {
+        if (!startup) {
+            for (int attempt = 0; attempt < 40; ++attempt) {
+                if (auto previous = FindWindowW(mainClass, nullptr)) {
+                    DWORD owner = 0;
+                    GetWindowThreadProcessId(previous, &owner);
+                    AllowSetForegroundWindow(owner);
+                    PostMessageW(previous, showMessage, 0, 0);
+                    break;
+                }
+                Sleep(50);
+            }
+        }
+        CloseHandle(mutex);
+        return 0;
+    }
+
+    const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    int result = 1;
+    if (SUCCEEDED(com)) {
+        try {
+            result = run(instance, startup);
+        } catch (...) {
+            MessageBoxW(nullptr, L"应用程序无法启动或继续运行。", L"FocusInterval", MB_OK | MB_ICONERROR);
+        }
+        CoUninitialize();
+    }
+    CloseHandle(mutex);
+    return result;
+}
