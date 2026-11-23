@@ -7,6 +7,9 @@
 
 namespace focus {
 
+inline constexpr int minForceRestMinutes = 1;
+inline constexpr int maxForceRestMinutes = 60;
+
 struct Settings {
     Timing timing;
     int opacity = 70;

@@ -1,3 +1,4 @@
+#include "resource.h"
 #include "settings.h"
 #include "timer.h"
 
@@ -5,6 +6,7 @@
 #include <commctrl.h>
 #include <commdlg.h>
 #include <shellapi.h>
+#include <windowsx.h>
 #include <wincodec.h>
 #include <winhttp.h>
 #include <wrl/client.h>
@@ -58,14 +60,18 @@ constexpr int browseId = 210;
 constexpr int startupId = 211;
 constexpr int saveId = 212;
 constexpr int applyId = 213;
-constexpr COLORREF surface = RGB(244, 246, 252);
-constexpr COLORREF paper = RGB(255, 255, 255);
-constexpr COLORREF ink = RGB(30, 38, 63);
-constexpr COLORREF quiet = RGB(79, 89, 119);
-constexpr COLORREF outline = RGB(210, 217, 234);
-constexpr COLORREF accent = RGB(79, 66, 183);
+constexpr int forceRestId = 214;
+constexpr COLORREF sage = RGB(220, 230, 218);
+constexpr COLORREF surface = RGB(235, 241, 233);
+constexpr COLORREF paper = RGB(246, 248, 243);
+constexpr COLORREF ink = RGB(35, 55, 44);
+constexpr COLORREF quiet = RGB(74, 96, 82);
+constexpr COLORREF outline = RGB(180, 197, 183);
+constexpr COLORREF accent = RGB(52, 91, 70);
+constexpr COLORREF accentHover = RGB(61, 103, 80);
+constexpr COLORREF accentPressed = RGB(41, 74, 56);
 constexpr int settingsWidth = 620;
-constexpr int settingsHeight = 420;
+constexpr int settingsHeight = 462;
 constexpr wchar_t settingsFontKey[] = L"FocusInterval.SettingsFont";
 
 Seconds nowSeconds() {
@@ -186,6 +192,8 @@ std::vector<BYTE> downloadImage(const std::wstring& url) {
     }
 }
 
+void fill(HDC dc, RECT bounds, COLORREF color);
+
 struct Image {
     BITMAPINFO info{};
     std::vector<BYTE> pixels;
@@ -264,17 +272,7 @@ struct Image {
             return;
         }
 
-        const auto upper = RGB(52, 65, 124);
-        const auto middle = RGB(64, 55, 132);
-        const auto lower = RGB(89, 59, 133);
-        const auto point = [](LONG x, LONG y, COLORREF color) {
-            return TRIVERTEX{x, y, COLOR16(GetRValue(color) << 8), COLOR16(GetGValue(color) << 8),
-                             COLOR16(GetBValue(color) << 8), 0};
-        };
-        TRIVERTEX vertices[] = {point(0, 0, upper), point(width, 0, middle),
-                                point(0, height, middle), point(width, height, lower)};
-        GRADIENT_TRIANGLE triangles[] = {{0, 1, 2}, {1, 2, 3}};
-        GradientFill(dc, vertices, 4, triangles, 2, GRADIENT_FILL_TRIANGLE);
+        fill(dc, bounds, sage);
     }
 };
 
@@ -332,6 +330,7 @@ struct Application {
     Image background;
     bool backgroundLoaded = false;
     bool trayActive = false;
+    bool trayVersion4 = false;
     Reminder shownReminder = Reminder::none;
     State shownState = State::paused;
     UINT taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
@@ -392,11 +391,13 @@ struct Application {
     }
 
     bool addTray() {
-        auto data = trayData(NIF_ICON | NIF_TIP | NIF_MESSAGE);
+        auto data = trayData(NIF_ICON | NIF_TIP | NIF_MESSAGE | NIF_SHOWTIP);
         data.uCallbackMessage = trayMessage;
-        data.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+        data.hIcon = reinterpret_cast<HICON>(GetClassLongPtrW(window, GCLP_HICONSM));
         lstrcpynW(data.szTip, L"FocusInterval", static_cast<int>(std::size(data.szTip)));
         trayActive = Shell_NotifyIconW(NIM_ADD, &data) != FALSE;
+        data.uVersion = NOTIFYICON_VERSION_4;
+        trayVersion4 = trayActive && Shell_NotifyIconW(NIM_SETVERSION, &data);
         return trayActive;
     }
 
@@ -424,11 +425,11 @@ struct Application {
         GetClientRect(window, &bounds);
         const auto dpi = GetDpiForWindow(window);
         const int width = scaled(105, dpi);
-        const int gap = scaled(10, dpi);
+        const int gap = scaled(12, dpi);
         const int x = (bounds.right - (width * 3 + gap * 2)) / 2;
         for (int i = 0; i < 3; ++i) {
-            MoveWindow(GetDlgItem(window, toggleId + i), x + i * (width + gap), scaled(26, dpi),
-                       width, scaled(40, dpi), TRUE);
+            MoveWindow(GetDlgItem(window, toggleId + i), x + i * (width + gap), scaled(30, dpi),
+                       width, scaled(42, dpi), TRUE);
         }
     }
 
@@ -514,23 +515,22 @@ bool paintButton(HWND parent, const DRAWITEMSTRUCT& item) {
             RestoreDC(item.hDC, saved);
         }
     } else {
-        const auto under = item.CtlID == restId ? RGB(246, 248, 255)
-                         : item.CtlID == browseId ? paper : surface;
+        const auto under = item.CtlID == restId || item.CtlID == browseId ? paper : surface;
         fill(item.hDC, item.rcItem, under);
     }
 
-    const auto color = disabled ? RGB(238, 241, 248)
-                     : primary ? (down ? RGB(58, 46, 151) : hovered ? RGB(92, 76, 205) : accent)
-                               : (down ? RGB(222, 226, 249) : hovered ? RGB(235, 237, 255) : paper);
+    const auto color = disabled ? surface
+                     : primary ? (down ? accentPressed : hovered ? accentHover : accent)
+                               : (down ? sage : hovered ? surface : paper);
     const auto border = primary && !disabled ? color : outline;
     const auto label = disabled ? quiet : primary ? paper : ink;
     rounded(item.hDC, item.rcItem, scaled(16, dpi), color, border);
-    textAt(item.hDC, controlText(item.hwndItem), item.rcItem, scaled(14, dpi), primary, label);
     if ((item.itemState & (ODS_FOCUS | ODS_NOFOCUSRECT)) == ODS_FOCUS) {
         RECT focus = item.rcItem;
         InflateRect(&focus, -scaled(4, dpi), -scaled(4, dpi));
-        DrawFocusRect(item.hDC, &focus);
+        rounded(item.hDC, focus, scaled(10, dpi), color, primary ? paper : accent);
     }
+    textAt(item.hDC, controlText(item.hwndItem), item.rcItem, scaled(14, dpi), primary, label);
     return true;
 }
 
@@ -643,12 +643,13 @@ struct FieldLayout {
 };
 
 constexpr std::array settingsRows{
-    FieldLayout{201, 230, 112, 64, L"闭眼提醒最短间隔", L"分钟"},
-    FieldLayout{202, 230, 148, 64, L"闭眼提醒最长间隔", L"分钟"},
-    FieldLayout{207, 230, 184, 64, L"临近小休时跳过闭眼提醒", L"分钟"},
-    FieldLayout{203, 230, 220, 64, L"小休间隔", L"分钟"},
-    FieldLayout{204, 230, 256, 64, L"休息时长", L"秒"},
-    FieldLayout{205, 230, 292, 64, L"无操作自动停止", L"分钟"},
+    FieldLayout{201, 244, 112, 60, L"闭眼提醒最短间隔", L"分钟"},
+    FieldLayout{202, 244, 150, 60, L"闭眼提醒最长间隔", L"分钟"},
+    FieldLayout{207, 244, 188, 60, L"临近小休时跳过闭眼提醒", L"分钟"},
+    FieldLayout{203, 244, 226, 60, L"小休间隔", L"分钟"},
+    FieldLayout{204, 244, 264, 60, L"休息时长", L"秒"},
+    FieldLayout{forceRestId, 244, 302, 60, L"未处理提醒后自动开始休息", L"分钟"},
+    FieldLayout{205, 244, 340, 60, L"无操作自动停止", L"分钟"},
     FieldLayout{206, 490, 110, 64, L"不透明度", L"%"},
 };
 constexpr FieldLayout pathField{imagePathId, 393, 200, 119, L"", L""};
@@ -697,8 +698,8 @@ void paintSettings(HWND window, HDC dc, const RECT& bounds) {
     };
 
     fill(dc, bounds, surface);
-    label(L"设置", 24, 18, 595, 52, 26, true, ink);
-    card(24, 67, 363, 345);
+    label(L"设置", 24, 18, 595, 52, 24, true, ink);
+    card(24, 67, 363, 387);
     card(376, 67, 596, 244);
     card(376, 256, 596, 345);
     label(L"计时与提醒", 41, 79, 343, 108, 17, true, ink);
@@ -706,13 +707,13 @@ void paintSettings(HWND window, HDC dc, const RECT& bounds) {
     label(L"启动", 393, 266, 579, 295, 17, true, ink);
     label(L"背景", 393, 151, 480, 183, 13, false, ink);
     for (const auto& row : settingsRows) {
-        if (row.id == 207) label(L"0 为关闭", 41, 204, 225, 217, 11, false, quiet);
+        if (row.id == 207) label(L"0 为关闭", 41, 208, 225, 221, 11, false, quiet);
         label(row.unit, row.x + row.width + 9, row.y, row.x + row.width + 48, row.y + 32, 12,
               false, quiet);
         field(row);
     }
     field(pathField);
-    fill(dc, box(dpi, 24, 361, 596, 362), outline);
+    fill(dc, box(dpi, 24, 400, 596, 401), outline);
 }
 
 void enableImageControls(HWND window) {
@@ -730,6 +731,7 @@ void writeSettingsControls(HWND window) {
     for (int i = 0; i < static_cast<int>(values.size()); ++i) {
         SetDlgItemInt(window, firstFieldId + i, static_cast<UINT>(values[i]), FALSE);
     }
+    SetDlgItemInt(window, forceRestId, static_cast<UINT>(t.forceRestMinutes), FALSE);
     SendDlgItemMessageW(window, imageModeId, CB_SETCURSEL, stored.imagePath.empty() ? 0 : 1, 0);
     SetDlgItemTextW(window, imagePathId, stored.imagePath.c_str());
     CheckDlgButton(window, startupId, startupEnabled() ? BST_CHECKED : BST_UNCHECKED);
@@ -795,6 +797,15 @@ void Application::acceptSettings(bool apply) {
         }
         *fields[i] = static_cast<int>(value);
     }
+    BOOL translated = FALSE;
+    const auto grace = GetDlgItemInt(settingsWindow, forceRestId, &translated, FALSE);
+    if (!translated || grace < focus::minForceRestMinutes || grace > focus::maxForceRestMinutes) {
+        MessageBoxW(settingsWindow, L"自动开始休息的等待时间须为 1–60 分钟。", L"FocusInterval 设置",
+                    MB_OK | MB_ICONWARNING);
+        SetFocus(GetDlgItem(settingsWindow, forceRestId));
+        return;
+    }
+    t.forceRestMinutes = static_cast<int>(grace);
     if (SendDlgItemMessageW(settingsWindow, imageModeId, CB_GETCURSEL, 0, 0) == 1) {
         edited.imagePath = controlText(GetDlgItem(settingsWindow, imagePathId));
         if (edited.imagePath.empty()) {
@@ -830,6 +841,7 @@ void Application::acceptSettings(bool apply) {
         RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
     }
     if (reset) timer.reset(settings.timing, nowSeconds());
+    else timer.setForceRestMinutes(settings.timing.forceRestMinutes);
     DestroyWindow(settingsWindow);
     update();
 }
@@ -842,17 +854,24 @@ RECT timerPanel(const RECT& bounds, UINT dpi) {
 }
 
 void drawTimerDisplay(HDC dc, RECT area, UINT dpi) {
-    fill(dc, area, RGB(17, 21, 45));
+    const bool overImage = !app->background.pixels.empty();
     const auto now = nowSeconds();
-    textAt(dc, L"倒计时", RECT{area.left, area.top + scaled(16, dpi), area.right,
-           area.top + scaled(40, dpi)}, scaled(17, dpi), false, RGB(221, 230, 252));
+    const auto detail = overImage ? paper : quiet;
+    const auto draw = [&](std::wstring_view text, int top, int bottom, int size, bool bold, COLORREF color) {
+        const RECT bounds{area.left, area.top + scaled(top, dpi), area.right, area.top + scaled(bottom, dpi)};
+        if (overImage) {
+            auto shadow = bounds;
+            OffsetRect(&shadow, 0, scaled(1, dpi));
+            textAt(dc, text, shadow, scaled(size, dpi), bold, ink);
+        }
+        textAt(dc, text, bounds, scaled(size, dpi), bold, color);
+    };
+    draw(L"倒计时", 16, 40, 16, false, detail);
     const auto remaining = app->timer.remaining(now);
-    const auto color = remaining <= 0 ? RGB(255, 170, 167) : RGB(255, 255, 255);
-    textAt(dc, timeText(remaining), RECT{area.left, area.top + scaled(42, dpi),
-           area.right, area.bottom - scaled(57, dpi)}, scaled(62, dpi), true, color);
-    const auto focus = L"总专注时间  " + timeText(app->timer.elapsed(now));
-    textAt(dc, focus, RECT{area.left, area.bottom - scaled(55, dpi), area.right,
-           area.bottom - scaled(18, dpi)}, scaled(20, dpi), false, RGB(229, 235, 255));
+    const auto color = remaining <= 0 ? (overImage ? RGB(255, 202, 172) : RGB(128, 61, 42))
+                                      : (overImage ? paper : ink);
+    draw(timeText(remaining), 42, 138, 62, true, color);
+    draw(L"总专注时间  " + timeText(app->timer.elapsed(now)), 140, 177, 17, false, detail);
 }
 
 void paintTimer(HWND window, HDC dc, const RECT& bounds) {
@@ -872,48 +891,50 @@ void paintTimer(HWND window, HDC dc, const RECT& bounds) {
 
     const HDC panel = CreateCompatibleDC(dc);
     const auto bitmap = CreateCompatibleBitmap(dc, width, height);
+    const auto cardColor = app->background.pixels.empty() ? paper : accentPressed;
     if (panel && bitmap) {
         const auto old = SelectObject(panel, bitmap);
-        drawTimerDisplay(panel, RECT{0, 0, width, height}, dpi);
+        fill(panel, RECT{0, 0, width, height}, cardColor);
         const auto alpha = static_cast<BYTE>(app->settings.opacity * 255 / 100);
         AlphaBlend(dc, area.left, area.top, width, height, panel, 0, 0, width, height,
                    BLENDFUNCTION{AC_SRC_OVER, 0, alpha, 0});
         SelectObject(panel, old);
     } else {
-        drawTimerDisplay(dc, area, dpi);
+        fill(dc, area, cardColor);
     }
     if (bitmap) DeleteObject(bitmap);
     if (panel) DeleteDC(panel);
     if (saved) RestoreDC(dc, saved);
+    drawTimerDisplay(dc, area, dpi);
 }
 
 void paintAlert(HWND window, HDC dc, const RECT& bounds) {
     const UINT dpi = GetDpiForWindow(window);
-    fill(dc, bounds, RGB(246, 248, 255));
+    fill(dc, bounds, paper);
     const bool eye = app->shownReminder == Reminder::eye;
     textAt(dc, eye ? L"闭眼提醒" : L"小休提醒", RECT{0, scaled(12, dpi), bounds.right,
-           scaled(41, dpi)}, scaled(21, dpi), true, RGB(27, 36, 63));
+           scaled(41, dpi)}, scaled(21, dpi), true, ink);
     textAt(dc, eye ? L"闭眼休息一下，放松眼睛。" : L"小休时间到了，离开屏幕活动一下。",
            RECT{0, scaled(46, dpi), bounds.right, scaled(67, dpi)}, scaled(15, dpi),
-           false, RGB(40, 48, 74));
-    textAt(dc, L"3 分钟内未处理将开始强制休息。", RECT{0, scaled(69, dpi), bounds.right,
-           scaled(90, dpi)}, scaled(14, dpi), false, RGB(65, 75, 98));
+           false, ink);
+    const auto grace = std::to_wstring(app->timer.pendingGraceMinutes());
+    textAt(dc, grace + L" 分钟内未处理将开始强制休息。", RECT{0, scaled(69, dpi), bounds.right,
+           scaled(90, dpi)}, scaled(14, dpi), false, quiet);
 }
 
 void paintRest(HWND window, HDC dc, const RECT& bounds) {
     const UINT dpi = GetDpiForWindow(window);
-    fill(dc, bounds, RGB(15, 22, 42));
+    fill(dc, bounds, accentPressed);
     const LONG mid = bounds.bottom / 2;
     const auto row = [&](int a, int b) {
         return RECT{0, mid + scaled(a, dpi), bounds.right, mid + scaled(b, dpi)};
     };
-    textAt(dc, L"休息中", row(-150, -79), scaled(49, dpi), true, RGB(252, 253, 255));
+    textAt(dc, L"休息中", row(-150, -79), scaled(49, dpi), true, paper);
     textAt(dc, L"请离开屏幕，活动一下身体，放松眼睛。", row(-63, -30), scaled(22, dpi), false,
-           RGB(218, 226, 247));
+           sage);
     textAt(dc, timeText(app->timer.restRemaining(nowSeconds())), row(-12, 78), scaled(64, dpi),
-           true, RGB(252, 253, 255));
-    textAt(dc, L"倒计时结束后会自动回到计时器。", row(89, 120), scaled(17, dpi), false,
-           RGB(177, 190, 220));
+           true, paper);
+    textAt(dc, L"倒计时结束后会自动回到计时器。", row(89, 120), scaled(17, dpi), false, sage);
 }
 
 using Painter = void (*)(HWND, HDC, const RECT&);
@@ -942,19 +963,46 @@ void paintWindow(HWND window, Painter painter) {
     EndPaint(window, &paint);
 }
 
-void trayMenu(HWND window) {
-    POINT point{};
-    if (!GetCursorPos(&point)) return;
+constexpr wchar_t trayOpenLabel[] = L"打开 FocusInterval";
+constexpr wchar_t trayExitLabel[] = L"退出";
+
+void paintTrayMenuItem(HWND window, const DRAWITEMSTRUCT& item) {
+    const auto dpi = GetDpiForWindow(window);
+    RECT bounds = item.rcItem;
+    fill(item.hDC, bounds, paper);
+    const bool selected = (item.itemState & ODS_SELECTED) != 0;
+    InflateRect(&bounds, -scaled(3, dpi), -scaled(2, dpi));
+    if (selected) rounded(item.hDC, bounds, scaled(12, dpi), sage, sage);
+    bounds.left += scaled(12, dpi);
+    const bool opening = item.itemID == showId;
+    textAt(item.hDC, opening ? trayOpenLabel : trayExitLabel, bounds, scaled(14, dpi),
+           opening, ink, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+}
+
+void trayMenu(HWND window, POINT point) {
     const auto menu = CreatePopupMenu();
     if (!menu) return;
-    AppendMenuW(menu, MF_STRING, showId, L"打开 FocusInterval");
-    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu, MF_STRING, exitId, L"退出");
+    const auto brush = CreateSolidBrush(paper);
+    MENUINFO colors{sizeof(colors)};
+    colors.fMask = MIM_BACKGROUND;
+    colors.hbrBack = brush;
+    if (brush) SetMenuInfo(menu, &colors);
+    const auto insert = [menu](UINT position, UINT id, const wchar_t* label) {
+        MENUITEMINFOW item{sizeof(item)};
+        item.fMask = MIIM_FTYPE | MIIM_ID | MIIM_STRING;
+        item.fType = MFT_OWNERDRAW;
+        item.wID = id;
+        item.dwTypeData = const_cast<wchar_t*>(label);
+        InsertMenuItemW(menu, position, TRUE, &item);
+    };
+    insert(0, showId, trayOpenLabel);
+    insert(1, exitId, trayExitLabel);
     SetMenuDefaultItem(menu, showId, FALSE);
     SetForegroundWindow(window);
     const UINT command = TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_RETURNCMD,
         point.x, point.y, 0, window, nullptr);
     DestroyMenu(menu);
+    if (brush) DeleteObject(brush);
     PostMessageW(window, WM_NULL, 0, 0);
     if (command) PostMessageW(window, WM_COMMAND, command, 0);
 }
@@ -1004,7 +1052,24 @@ LRESULT CALLBACK mainProc(HWND window, UINT message, WPARAM wp, LPARAM lp) {
         return TRUE;
     case WM_ERASEBKGND:
         return 1;
+    case WM_MEASUREITEM: {
+        auto& item = *reinterpret_cast<MEASUREITEMSTRUCT*>(lp);
+        if (item.CtlType != ODT_MENU) break;
+        const auto dpi = GetDpiForWindow(window);
+        item.itemWidth = scaled(160, dpi);
+        item.itemHeight = scaled(36, dpi);
+        return TRUE;
+    }
+    case WM_MENUCHAR: {
+        const auto key = towlower(LOWORD(wp));
+        if (key == L'o' || key == L'x') return MAKELRESULT(key == L'o' ? 0 : 1, MNC_EXECUTE);
+        break;
+    }
     case WM_DRAWITEM:
+        if (const auto& item = *reinterpret_cast<const DRAWITEMSTRUCT*>(lp); item.CtlType == ODT_MENU) {
+            paintTrayMenuItem(window, item);
+            return TRUE;
+        }
         return paintButton(window, *reinterpret_cast<const DRAWITEMSTRUCT*>(lp));
     case WM_PAINT:
         paintWindow(window, paintTimer);
@@ -1024,14 +1089,20 @@ LRESULT CALLBACK mainProc(HWND window, UINT message, WPARAM wp, LPARAM lp) {
         app->show();
         app->update();
         return 0;
-    case trayMessage:
+    case trayMessage: {
         app->timer.activity(nowSeconds());
-        if (lp == WM_RBUTTONUP || lp == WM_CONTEXTMENU) trayMenu(window);
-        if (lp == WM_LBUTTONUP || lp == WM_LBUTTONDBLCLK) {
+        const auto event = LOWORD(lp);
+        if (event == WM_CONTEXTMENU || (!app->trayVersion4 && event == WM_RBUTTONUP)) {
+            POINT point{GET_X_LPARAM(wp), GET_Y_LPARAM(wp)};
+            if (app->trayVersion4 || GetCursorPos(&point)) trayMenu(window, point);
+        }
+        if (event == NIN_SELECT || event == NIN_KEYSELECT ||
+            (!app->trayVersion4 && (event == WM_LBUTTONUP || event == WM_LBUTTONDBLCLK))) {
             app->show();
             app->update();
         }
         return 0;
+    }
     case WM_COMMAND:
         switch (LOWORD(wp)) {
         case toggleId: {
@@ -1099,16 +1170,16 @@ LRESULT CALLBACK settingsProc(HWND window, UINT message, WPARAM wp, LPARAM lp) {
         }
         const auto mode = control(window, L"COMBOBOX", L"", WS_TABSTOP | CBS_DROPDOWNLIST,
                                   imageModeId, 490, 153, 88, 123);
-        SendMessageW(mode, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"渐变"));
+        SendMessageW(mode, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"护眼绿"));
         SendMessageW(mode, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"图片"));
         const auto path = settingsEdit(window, pathField, 0);
         SendMessageW(path, EM_SETCUEBANNER, FALSE, reinterpret_cast<LPARAM>(L"图片路径或 URL"));
         roundedButton(window, L"浏览…", browseId, 519, 200, 59, 32);
-        control(window, L"BUTTON", L"登录 Windows 时启动", WS_TABSTOP | BS_AUTOCHECKBOX,
+        control(window, L"BUTTON", L"开机自启", WS_TABSTOP | BS_AUTOCHECKBOX,
                 startupId, 393, 303, 185, 24);
-        roundedButton(window, L"取消", IDCANCEL, 305, 373, 77, 33);
-        roundedButton(window, L"应用并重置", applyId, 390, 373, 108, 33);
-        roundedButton(window, L"保存", saveId, 506, 373, 90, 33);
+        roundedButton(window, L"取消", IDCANCEL, 305, 412, 77, 34);
+        roundedButton(window, L"应用并重置", applyId, 390, 412, 108, 34);
+        roundedButton(window, L"保存", saveId, 506, 412, 90, 34);
         updateSettingsFont(window, dpi);
         return 0;
     }
@@ -1132,7 +1203,10 @@ LRESULT CALLBACK settingsProc(HWND window, UINT message, WPARAM wp, LPARAM lp) {
         return reinterpret_cast<LRESULT>(GetStockObject(DC_BRUSH));
     }
     case WM_CTLCOLORBTN:
-        return reinterpret_cast<LRESULT>(GetStockObject(WHITE_BRUSH));
+        SetBkColor(reinterpret_cast<HDC>(wp), paper);
+        SetTextColor(reinterpret_cast<HDC>(wp), ink);
+        SetDCBrushColor(reinterpret_cast<HDC>(wp), paper);
+        return reinterpret_cast<LRESULT>(GetStockObject(DC_BRUSH));
     case WM_DPICHANGED: {
         const auto oldDpi = static_cast<int>(GetWindowLongPtrW(window, GWLP_USERDATA));
         const auto dpi = static_cast<int>(LOWORD(wp));
@@ -1241,6 +1315,13 @@ LRESULT CALLBACK restProc(HWND window, UINT message, WPARAM wp, LPARAM lp) {
 }
 
 bool registerWindows(HINSTANCE instance) {
+    const auto loadIcon = [instance](int width, int height) {
+        return static_cast<HICON>(LoadImageW(instance, MAKEINTRESOURCEW(IDI_FOCUSINTERVAL), IMAGE_ICON,
+                                             width, height, LR_SHARED));
+    };
+    const auto bigIcon = loadIcon(GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON));
+    const auto smallIcon = loadIcon(GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
+    if (!bigIcon || !smallIcon) return false;
     const std::pair<const wchar_t*, WNDPROC> classes[] = {
         {mainClass, mainProc}, {settingsClass, settingsProc}, {alertClass, alertProc}, {restClass, restProc}};
     for (const auto& [name, procedure] : classes) {
@@ -1249,7 +1330,8 @@ bool registerWindows(HINSTANCE instance) {
         windowClass.style = CS_HREDRAW | CS_VREDRAW;
         windowClass.lpfnWndProc = procedure;
         windowClass.hInstance = instance;
-        windowClass.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+        windowClass.hIcon = bigIcon;
+        windowClass.hIconSm = smallIcon;
         windowClass.hCursor = LoadCursorW(nullptr, IDC_ARROW);
         if (name == settingsClass) {
             windowClass.hbrBackground = GetSysColorBrush(COLOR_BTNFACE);

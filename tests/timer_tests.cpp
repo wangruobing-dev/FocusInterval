@@ -46,6 +46,9 @@ int main() {
     check(timer.reminder() == Reminder::none, "break de-duplicated");
     timer.advance(1210);
     check(timer.reminder() == Reminder::shortBreak, "second negative cycle");
+    check(timer.pendingGraceMinutes() == 3, "default grace is three minutes");
+    timer.advance(1389);
+    check(timer.state() == State::running, "default grace has one second left");
     timer.advance(1390);
     check(timer.state() == State::resting, "automatic rest");
     check(timer.restRemaining(1390) == 10, "full rest duration");
@@ -67,6 +70,22 @@ int main() {
     pending.advance(600);
     check(pending.reminder() == Reminder::shortBreak, "pending eye replaced");
     check(pending.nextWake(600) == 780, "replacement gets a full grace period");
+
+    timing.forceRestMinutes = 2;
+    auto custom = running(timing, 9);
+    custom.advance(540);
+    check(custom.pendingGraceMinutes() == 2, "eye reminder uses configured grace");
+    custom.setForceRestMinutes(1);
+    check(custom.elapsed(559) == 559 && custom.pendingGraceMinutes() == 2,
+          "changing grace keeps focus and the current reminder's grace");
+    custom.advance(600);
+    check(custom.reminder() == Reminder::shortBreak && custom.pendingGraceMinutes() == 1,
+          "replacement uses the newly configured grace");
+    check(custom.nextWake(600) == 660, "background wake uses the configured deadline");
+    custom.advance(659);
+    check(custom.state() == State::running, "custom grace has one second left");
+    custom.advance(660);
+    check(custom.state() == State::resting, "custom grace expires at the deadline");
 
     auto paused = running(timing, 5);
     paused.toggle(10);

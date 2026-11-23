@@ -79,7 +79,9 @@ bool validSettings(const Settings& settings) {
     return inRange(t.eyeMin, 1, 60) && inRange(t.eyeMax, 1, 60) &&
            t.eyeMin < t.eyeMax && inRange(t.breakMinutes, 1, 600) &&
            inRange(t.restSeconds, 1, 3600) && inRange(t.idleMinutes, 30, 1440) &&
-           inRange(t.skipEyeMinutes, 0, 600) && inRange(settings.opacity, 10, 95) &&
+           inRange(t.skipEyeMinutes, 0, 600) &&
+           inRange(t.forceRestMinutes, minForceRestMinutes, maxForceRestMinutes) &&
+           inRange(settings.opacity, 10, 95) &&
            settings.imagePath.size() < 32767 &&
            settings.imagePath.find_first_of(L"\r\n") == std::wstring::npos &&
            settings.imagePath.find(L'\0') == std::wstring::npos;
@@ -112,6 +114,8 @@ Settings loadSettings() {
             readNumber(value, t.idleMinutes, 30, 1440);
         } else if (key == "skipEyeMinutes") {
             readNumber(value, t.skipEyeMinutes, 0, 600);
+        } else if (key == "forceRestMinutes") {
+            readNumber(value, t.forceRestMinutes, minForceRestMinutes, maxForceRestMinutes);
         } else if (key == "opacity") {
             readNumber(value, settings.opacity, 10, 95);
         } else if (key == "imagePath" && value.size() < 4 * 32767) {
@@ -153,6 +157,7 @@ void saveSettings(const Settings& settings) {
                << "restSeconds=" << t.restSeconds << '\n'
                << "idleMinutes=" << t.idleMinutes << '\n'
                << "skipEyeMinutes=" << t.skipEyeMinutes << '\n'
+               << "forceRestMinutes=" << t.forceRestMinutes << '\n'
                << "opacity=" << settings.opacity << '\n'
                << "imagePath=" << toUtf8(settings.imagePath) << '\n';
         stream.close();

@@ -20,9 +20,9 @@ Closing the window keeps the timer and reminders active in the system tray. To s
 ### Timer and reminders
 
 - Start, pause, resume, or reset a session. The countdown goes negative after the first short-break interval, while the total focus time and recurring break reminders continue.
-- The app shows random eye-rest reminders and scheduled short-break reminders. Click a reminder to start resting. After three minutes without a response, the rest screen opens automatically. Focus time pauses during the rest and resumes if it was running before.
+- The app shows random eye-rest reminders and scheduled short-break reminders. Click **开始休息** to rest immediately. Unanswered reminders open the rest screen after 3 minutes by default. Set **未处理提醒后自动开始休息** to 1–60 minutes under **计时与提醒**. Saving this setting alone preserves your focus time and applies to the next reminder. Focus time pauses during rest and resumes if it was running before.
 - By default, an eye-rest reminder is skipped when the next short break is five minutes away or closer. Set the threshold to `0` to disable early suppression. If both reminders are due together, the short break takes priority.
-- Adjust the timer opacity, choose a gradient or image background, or enable **登录 Windows 时启动** (Start at Windows sign-in). Start at sign-in is off by default and opens to the tray when enabled.
+- Adjust the timer panel opacity or choose a solid sage green or image background. **开机自启** (Start at Windows sign-in) is off by default and opens the app in the tray when enabled.
 
 ### Upgrade or move FocusInterval
 
@@ -36,7 +36,7 @@ Exit both apps through their tray menus or quit commands. In the extracted Focus
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\Import-TimeManagement.ps1
 ```
 
-The script uses the installed legacy Electron runtime to read a temporary copy of the old settings. It imports timing values, opacity, and compatible image backgrounds. Video backgrounds are converted to the default gradient. Existing FocusInterval settings are backed up before replacement. Start FocusInterval again to load the imported settings.
+The script uses the installed legacy Electron runtime to read a temporary copy of the old settings. It imports timing values, opacity, and compatible image backgrounds. Legacy gradient and video backgrounds use solid sage green. Existing FocusInterval settings are backed up before replacement. Start FocusInterval again to load the imported settings.
 
 ## Build and package
 
