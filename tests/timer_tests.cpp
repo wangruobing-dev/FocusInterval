@@ -35,17 +35,24 @@ int main() {
     timing.breakMinutes = 10;
     timing.skipEyeMinutes = 0;
     auto timer = running(timing, 10);
+    check(timer.roundNumber(0) == 1 && timer.roundNumber(599) == 1 &&
+          timer.remaining(0) == 600 && timer.remaining(599) == 1, "first round counts down");
     timer.advance(600);
     check(timer.reminder() == Reminder::shortBreak, "break wins on exact tie");
+    check(timer.roundNumber(600) == 2 && timer.remaining(600) == 600,
+          "countdown restarts at the round boundary");
     timer.advance(601);
-    check(timer.remaining(601) == -1, "negative countdown");
+    check(timer.remaining(601) == 599, "next round counts down");
     timer.startRest(601);
     check(timer.state() == State::resting && timer.restRemaining(602) == 9, "manual rest");
+    check(timer.roundNumber(610) == 2 && timer.remaining(610) == 599, "rest freezes the countdown");
     timer.advance(611);
     check(timer.state() == State::running && timer.elapsed(611) == 601, "resume after rest");
     check(timer.reminder() == Reminder::none, "break de-duplicated");
     timer.advance(1210);
-    check(timer.reminder() == Reminder::shortBreak, "second negative cycle");
+    check(timer.reminder() == Reminder::shortBreak && timer.roundNumber(1210) == 3 &&
+          timer.remaining(1210) == 600,
+          "second break restarts the countdown");
     check(timer.pendingGraceMinutes() == 3, "default grace is three minutes");
     timer.advance(1389);
     check(timer.state() == State::running, "default grace has one second left");
@@ -90,8 +97,11 @@ int main() {
     auto paused = running(timing, 5);
     paused.toggle(10);
     check(paused.elapsed(100) == 10 && !paused.nextWake(100), "paused has no deadline");
+    check(paused.roundNumber(1000) == 1 && paused.remaining(1000) == 590, "pause freezes the round");
     paused.toggle(100);
     check(paused.elapsed(105) == 15, "pause excluded");
+    paused.reset(timing, 1000);
+    check(paused.roundNumber(1000) == 1 && paused.remaining(1000) == 600, "reset returns to round one");
     timing.idleMinutes = 30;
     auto idle = running(timing, 5);
     idle.activity(10);
@@ -101,6 +111,7 @@ int main() {
     auto slept = running(timing, 5);
     slept.advance(1250);
     check(slept.reminder() == Reminder::shortBreak, "catch up with one current reminder");
+    check(slept.roundNumber(1250) == 3 && slept.remaining(1250) == 550, "delayed wake catches up by elapsed time");
     slept.startRest(1250);
     slept.advance(1300);
     check(slept.elapsed(1300) == 1290, "rest ends at its deadline even after a delayed wake");

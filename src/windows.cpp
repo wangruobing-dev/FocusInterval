@@ -70,6 +70,24 @@ constexpr COLORREF outline = RGB(180, 197, 183);
 constexpr COLORREF accent = RGB(52, 91, 70);
 constexpr COLORREF accentHover = RGB(61, 103, 80);
 constexpr COLORREF accentPressed = RGB(41, 74, 56);
+
+struct AlertColors {
+    COLORREF background;
+    COLORREF text;
+    COLORREF button;
+    COLORREF hover;
+    COLORREF pressed;
+};
+
+constexpr AlertColors eyeAlert{RGB(233, 243, 251), RGB(32, 65, 91),
+                              RGB(42, 84, 119), RGB(50, 100, 140), RGB(34, 68, 96)};
+constexpr AlertColors breakAlert{RGB(255, 239, 222), RGB(96, 49, 27),
+                                RGB(138, 66, 36), RGB(157, 78, 43), RGB(113, 53, 29)};
+
+const AlertColors& alertColors(Reminder kind) {
+    return kind == Reminder::eye ? eyeAlert : breakAlert;
+}
+
 constexpr int settingsWidth = 620;
 constexpr int settingsHeight = 462;
 constexpr wchar_t settingsFontKey[] = L"FocusInterval.SettingsFont";
@@ -503,6 +521,7 @@ bool paintButton(HWND parent, const DRAWITEMSTRUCT& item) {
     GetWindowSubclass(item.hwndItem, buttonAppearance, 1, &hovered);
     const bool primary = item.CtlID == toggleId || item.CtlID == saveId || item.CtlID == restId;
     const bool onMain = parent == app->window;
+    const auto* reminderColors = item.CtlID == restId ? &alertColors(app->shownReminder) : nullptr;
     if (onMain) {
         POINT origin{};
         MapWindowPoints(item.hwndItem, parent, &origin, 1);
@@ -515,12 +534,15 @@ bool paintButton(HWND parent, const DRAWITEMSTRUCT& item) {
             RestoreDC(item.hDC, saved);
         }
     } else {
-        const auto under = item.CtlID == restId || item.CtlID == browseId ? paper : surface;
+        const auto under = reminderColors ? reminderColors->background : item.CtlID == browseId ? paper : surface;
         fill(item.hDC, item.rcItem, under);
     }
 
+    const auto primaryColor = reminderColors
+        ? (down ? reminderColors->pressed : hovered ? reminderColors->hover : reminderColors->button)
+        : (down ? accentPressed : hovered ? accentHover : accent);
     const auto color = disabled ? surface
-                     : primary ? (down ? accentPressed : hovered ? accentHover : accent)
+                     : primary ? primaryColor
                                : (down ? sage : hovered ? surface : paper);
     const auto border = primary && !disabled ? color : outline;
     const auto label = disabled ? quiet : primary ? paper : ink;
@@ -866,11 +888,8 @@ void drawTimerDisplay(HDC dc, RECT area, UINT dpi) {
         }
         textAt(dc, text, bounds, scaled(size, dpi), bold, color);
     };
-    draw(L"倒计时", 16, 40, 16, false, detail);
-    const auto remaining = app->timer.remaining(now);
-    const auto color = remaining <= 0 ? (overImage ? RGB(255, 202, 172) : RGB(128, 61, 42))
-                                      : (overImage ? paper : ink);
-    draw(timeText(remaining), 42, 138, 62, true, color);
+    draw(L"第 " + std::to_wstring(app->timer.roundNumber(now)) + L" 轮 · 倒计时", 16, 40, 16, false, detail);
+    draw(timeText(app->timer.remaining(now)), 42, 138, 62, true, overImage ? paper : ink);
     draw(L"总专注时间  " + timeText(app->timer.elapsed(now)), 140, 177, 17, false, detail);
 }
 
@@ -910,16 +929,17 @@ void paintTimer(HWND window, HDC dc, const RECT& bounds) {
 
 void paintAlert(HWND window, HDC dc, const RECT& bounds) {
     const UINT dpi = GetDpiForWindow(window);
-    fill(dc, bounds, paper);
     const bool eye = app->shownReminder == Reminder::eye;
+    const auto& colors = alertColors(app->shownReminder);
+    fill(dc, bounds, colors.background);
     textAt(dc, eye ? L"闭眼提醒" : L"小休提醒", RECT{0, scaled(12, dpi), bounds.right,
-           scaled(41, dpi)}, scaled(21, dpi), true, ink);
+           scaled(41, dpi)}, scaled(21, dpi), true, colors.text);
     textAt(dc, eye ? L"闭眼休息一下，放松眼睛。" : L"小休时间到了，离开屏幕活动一下。",
            RECT{0, scaled(46, dpi), bounds.right, scaled(67, dpi)}, scaled(15, dpi),
-           false, ink);
+           false, colors.text);
     const auto grace = std::to_wstring(app->timer.pendingGraceMinutes());
     textAt(dc, grace + L" 分钟内未处理将开始强制休息。", RECT{0, scaled(69, dpi), bounds.right,
-           scaled(90, dpi)}, scaled(14, dpi), false, quiet);
+           scaled(90, dpi)}, scaled(14, dpi), false, colors.text);
 }
 
 void paintRest(HWND window, HDC dc, const RECT& bounds) {
@@ -1353,6 +1373,7 @@ int run(HINSTANCE instance, bool startup) {
     if (!application.window) return 1;
     app->layoutMain();
     const bool tray = app->addTray();
+    if (startup) app->timer.toggle(nowSeconds());
     if (!startup || !tray) app->show();
     app->update();
 

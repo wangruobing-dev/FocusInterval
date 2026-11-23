@@ -37,11 +37,13 @@ public:
     int pendingGraceMinutes() const { return pendingGraceMinutes_; }
     Seconds elapsed(Seconds now) const;
     Seconds remaining(Seconds now) const;
+    std::int64_t roundNumber(Seconds now) const;
     Seconds restRemaining(Seconds now) const;
     std::optional<Seconds> nextWake(Seconds now) const;
     bool takeAutoStopped();
 
 private:
+    Seconds roundDuration() const;
     void freeze(Seconds now);
     void showReminder(Reminder reminder, Seconds now);
 

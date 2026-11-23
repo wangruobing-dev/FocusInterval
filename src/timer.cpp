@@ -23,7 +23,7 @@ void Timer::reset(Timing timing, Seconds now) {
     started_ = now;
     lastActivity_ = now;
     nextEye_ = randomMinutes_(timing_.eyeMin, timing_.eyeMax) * secondsPerMinute;
-    nextBreak_ = timing_.breakMinutes * secondsPerMinute;
+    nextBreak_ = roundDuration();
     resumeAfterRest_ = false;
     autoStopped_ = false;
 }
@@ -33,7 +33,15 @@ Timer::Seconds Timer::elapsed(Seconds now) const {
 }
 
 Timer::Seconds Timer::remaining(Seconds now) const {
-    return timing_.breakMinutes * secondsPerMinute - elapsed(now);
+    return roundDuration() - elapsed(now) % roundDuration();
+}
+
+std::int64_t Timer::roundNumber(Seconds now) const {
+    return elapsed(now) / roundDuration() + 1;
+}
+
+Timer::Seconds Timer::roundDuration() const {
+    return timing_.breakMinutes * secondsPerMinute;
 }
 
 Timer::Seconds Timer::restRemaining(Seconds now) const {
@@ -99,8 +107,7 @@ void Timer::advance(Seconds now) {
 
         const Seconds focus = elapsed(now);
         if (focus >= nextBreak_) {
-            const Seconds period = timing_.breakMinutes * secondsPerMinute;
-            nextBreak_ = (focus / period + 1) * period;
+            nextBreak_ = roundNumber(now) * roundDuration();
             if (reminder_ != Reminder::shortBreak) {
                 showReminder(Reminder::shortBreak, now);
             }
