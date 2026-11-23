@@ -61,6 +61,10 @@ constexpr int startupId = 211;
 constexpr int saveId = 212;
 constexpr int applyId = 213;
 constexpr int forceRestId = 214;
+constexpr int eyeRestId = 204;
+constexpr int shortRestId = 215;
+constexpr int eyeRestUnitId = 216;
+constexpr int shortRestUnitId = 217;
 constexpr COLORREF sage = RGB(220, 230, 218);
 constexpr COLORREF surface = RGB(235, 241, 233);
 constexpr COLORREF paper = RGB(246, 248, 243);
@@ -89,7 +93,8 @@ const AlertColors& alertColors(Reminder kind) {
 }
 
 constexpr int settingsWidth = 620;
-constexpr int settingsHeight = 462;
+constexpr int settingsHeight = 480;
+constexpr int settingsFooter = 430;
 constexpr wchar_t settingsFontKey[] = L"FocusInterval.SettingsFont";
 
 Seconds nowSeconds() {
@@ -662,6 +667,7 @@ struct FieldLayout {
     int id, x, y, width;
     const wchar_t* label;
     const wchar_t* unit;
+    int unitId = 0;
 };
 
 constexpr std::array settingsRows{
@@ -669,12 +675,34 @@ constexpr std::array settingsRows{
     FieldLayout{202, 244, 150, 60, L"闭眼提醒最长间隔", L"分钟"},
     FieldLayout{207, 244, 188, 60, L"临近小休时跳过闭眼提醒", L"分钟"},
     FieldLayout{203, 244, 226, 60, L"小休间隔", L"分钟"},
-    FieldLayout{204, 244, 264, 60, L"休息时长", L"秒"},
-    FieldLayout{forceRestId, 244, 302, 60, L"未处理提醒后自动开始休息", L"分钟"},
-    FieldLayout{205, 244, 340, 60, L"无操作自动停止", L"分钟"},
+    FieldLayout{eyeRestId, 244, 262, 45, L"间隔休息时长", L"", eyeRestUnitId},
+    FieldLayout{shortRestId, 244, 296, 45, L"小休时长", L"", shortRestUnitId},
+    FieldLayout{forceRestId, 244, 330, 60, L"未处理提醒后自动开始休息", L"分钟"},
+    FieldLayout{205, 244, 364, 60, L"无操作自动停止", L"分钟"},
     FieldLayout{206, 490, 110, 64, L"不透明度", L"%"},
 };
 constexpr FieldLayout pathField{imagePathId, 393, 200, 119, L"", L""};
+
+struct RestDurationField {
+    int valueId;
+    int unitId;
+    int focus::Timing::*seconds;
+    bool Settings::*inMinutes;
+};
+
+constexpr std::array restDurationFields{
+    RestDurationField{eyeRestId, eyeRestUnitId, &focus::Timing::eyeRestSeconds, &Settings::eyeRestInMinutes},
+    RestDurationField{shortRestId, shortRestUnitId, &focus::Timing::shortRestSeconds, &Settings::shortRestInMinutes},
+};
+
+template <typename SettingsType>
+auto numberFields(SettingsType& settings) {
+    return std::array{
+        std::pair{201, &settings.timing.eyeMin}, std::pair{202, &settings.timing.eyeMax},
+        std::pair{203, &settings.timing.breakMinutes}, std::pair{205, &settings.timing.idleMinutes},
+        std::pair{206, &settings.opacity}, std::pair{207, &settings.timing.skipEyeMinutes},
+    };
+}
 
 RECT box(UINT dpi, int left, int top, int right, int bottom) {
     return RECT{scaled(left, dpi), scaled(top, dpi), scaled(right, dpi), scaled(bottom, dpi)};
@@ -694,6 +722,9 @@ void updateSettingsFont(HWND window, UINT dpi) {
         SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
     }
     SendDlgItemMessageW(window, imageModeId, CB_SETITEMHEIGHT, static_cast<WPARAM>(-1), scaled(25, dpi));
+    for (const auto& field : restDurationFields) {
+        SendDlgItemMessageW(window, field.unitId, CB_SETITEMHEIGHT, static_cast<WPARAM>(-1), scaled(25, dpi));
+    }
     if (previous) DeleteObject(previous);
 }
 
@@ -721,7 +752,7 @@ void paintSettings(HWND window, HDC dc, const RECT& bounds) {
 
     fill(dc, bounds, surface);
     label(L"设置", 24, 18, 595, 52, 24, true, ink);
-    card(24, 67, 363, 387);
+    card(24, 67, 363, 407);
     card(376, 67, 596, 244);
     card(376, 256, 596, 345);
     label(L"计时与提醒", 41, 79, 343, 108, 17, true, ink);
@@ -730,12 +761,14 @@ void paintSettings(HWND window, HDC dc, const RECT& bounds) {
     label(L"背景", 393, 151, 480, 183, 13, false, ink);
     for (const auto& row : settingsRows) {
         if (row.id == 207) label(L"0 为关闭", 41, 208, 225, 221, 11, false, quiet);
-        label(row.unit, row.x + row.width + 9, row.y, row.x + row.width + 48, row.y + 32, 12,
-              false, quiet);
+        if (!row.unitId) {
+            label(row.unit, row.x + row.width + 9, row.y, row.x + row.width + 48, row.y + 32, 12,
+                  false, quiet);
+        }
         field(row);
     }
     field(pathField);
-    fill(dc, box(dpi, 24, 400, 596, 401), outline);
+    fill(dc, box(dpi, 24, settingsFooter - 12, 596, settingsFooter - 11), outline);
 }
 
 void enableImageControls(HWND window) {
@@ -748,10 +781,14 @@ void enableImageControls(HWND window) {
 void writeSettingsControls(HWND window) {
     const auto& stored = app->settings;
     const auto& t = stored.timing;
-    const std::array values{t.eyeMin, t.eyeMax, t.breakMinutes, t.restSeconds, t.idleMinutes,
-                            stored.opacity, t.skipEyeMinutes};
-    for (int i = 0; i < static_cast<int>(values.size()); ++i) {
-        SetDlgItemInt(window, firstFieldId + i, static_cast<UINT>(values[i]), FALSE);
+    for (const auto& [id, value] : numberFields(stored)) {
+        SetDlgItemInt(window, id, static_cast<UINT>(*value), FALSE);
+    }
+    for (const auto& field : restDurationFields) {
+        const bool inMinutes = stored.*field.inMinutes;
+        const int seconds = t.*field.seconds;
+        SetDlgItemInt(window, field.valueId, static_cast<UINT>(inMinutes ? seconds / focus::secondsInMinute : seconds), FALSE);
+        SendDlgItemMessageW(window, field.unitId, CB_SETCURSEL, inMinutes ? 1 : 0, 0);
     }
     SetDlgItemInt(window, forceRestId, static_cast<UINT>(t.forceRestMinutes), FALSE);
     SendDlgItemMessageW(window, imageModeId, CB_SETCURSEL, stored.imagePath.empty() ? 0 : 1, 0);
@@ -800,24 +837,36 @@ void browseImage(HWND window) {
 
 bool timingEqual(const focus::Timing& a, const focus::Timing& b) {
     return a.eyeMin == b.eyeMin && a.eyeMax == b.eyeMax && a.breakMinutes == b.breakMinutes &&
-           a.restSeconds == b.restSeconds && a.idleMinutes == b.idleMinutes &&
+           a.idleMinutes == b.idleMinutes &&
            a.skipEyeMinutes == b.skipEyeMinutes;
 }
 
 void Application::acceptSettings(bool apply) {
     auto edited = settings;
     auto& t = edited.timing;
-    const std::array fields{&t.eyeMin, &t.eyeMax, &t.breakMinutes, &t.restSeconds, &t.idleMinutes,
-                            &edited.opacity, &t.skipEyeMinutes};
-    for (int i = 0; i < static_cast<int>(fields.size()); ++i) {
+    for (const auto& [id, field] : numberFields(edited)) {
         BOOL translated = FALSE;
-        const auto value = GetDlgItemInt(settingsWindow, firstFieldId + i, &translated, FALSE);
+        const auto value = GetDlgItemInt(settingsWindow, id, &translated, FALSE);
         if (!translated || value > 10000) {
             MessageBoxW(settingsWindow, L"请输入有效的整数。", L"FocusInterval 设置", MB_OK | MB_ICONWARNING);
-            SetFocus(GetDlgItem(settingsWindow, firstFieldId + i));
+            SetFocus(GetDlgItem(settingsWindow, id));
             return;
         }
-        *fields[i] = static_cast<int>(value);
+        *field = static_cast<int>(value);
+    }
+    for (const auto& field : restDurationFields) {
+        const bool inMinutes = SendDlgItemMessageW(settingsWindow, field.unitId, CB_GETCURSEL, 0, 0) == 1;
+        const int factor = inMinutes ? focus::secondsInMinute : 1;
+        BOOL translated = FALSE;
+        const auto value = GetDlgItemInt(settingsWindow, field.valueId, &translated, FALSE);
+        if (!translated || value == 0 || value > static_cast<UINT>(focus::maxRestSeconds / factor)) {
+            MessageBoxW(settingsWindow, L"休息时长须为 1–3600 秒或 1–60 分钟。", L"FocusInterval 设置",
+                        MB_OK | MB_ICONWARNING);
+            SetFocus(GetDlgItem(settingsWindow, field.valueId));
+            return;
+        }
+        t.*field.seconds = static_cast<int>(value) * factor;
+        edited.*field.inMinutes = inMinutes;
     }
     BOOL translated = FALSE;
     const auto grace = GetDlgItemInt(settingsWindow, forceRestId, &translated, FALSE);
@@ -840,7 +889,7 @@ void Application::acceptSettings(bool apply) {
     }
     if (!focus::validSettings(edited)) {
         MessageBoxW(settingsWindow, L"闭眼间隔为 1–60 分钟，最长间隔须大于最短间隔。小休为 1–600 分钟，"
-                    L"休息为 1–3600 秒，自动停止为 30–1440 分钟，不透明度为 10–95%。"
+                    L"自动停止为 30–1440 分钟，不透明度为 10–95%。"
                     L"请检查闭眼避让的分钟数。", L"FocusInterval 设置", MB_OK | MB_ICONWARNING);
         return;
     }
@@ -862,8 +911,12 @@ void Application::acceptSettings(bool apply) {
         backgroundLoaded = true;
         RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
     }
-    if (reset) timer.reset(settings.timing, nowSeconds());
-    else timer.setForceRestMinutes(settings.timing.forceRestMinutes);
+    if (reset) {
+        timer.reset(settings.timing, nowSeconds());
+    } else {
+        timer.setForceRestMinutes(settings.timing.forceRestMinutes);
+        timer.setRestDurations(settings.timing.eyeRestSeconds, settings.timing.shortRestSeconds);
+    }
     DestroyWindow(settingsWindow);
     update();
 }
@@ -1187,6 +1240,12 @@ LRESULT CALLBACK settingsProc(HWND window, UINT message, WPARAM wp, LPARAM lp) {
                     labelX, row.y, row.x - labelX - 8, row.id == 207 ? 20 : 32);
             const auto edit = settingsEdit(window, row, ES_NUMBER);
             SendMessageW(edit, EM_SETLIMITTEXT, 4, 0);
+            if (row.unitId) {
+                const auto unit = control(window, L"COMBOBOX", L"", WS_TABSTOP | CBS_DROPDOWNLIST,
+                                          row.unitId, row.x + row.width + 6, row.y + 2, 54, 100);
+                SendMessageW(unit, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"秒"));
+                SendMessageW(unit, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"分钟"));
+            }
         }
         const auto mode = control(window, L"COMBOBOX", L"", WS_TABSTOP | CBS_DROPDOWNLIST,
                                   imageModeId, 490, 153, 88, 123);
@@ -1197,9 +1256,9 @@ LRESULT CALLBACK settingsProc(HWND window, UINT message, WPARAM wp, LPARAM lp) {
         roundedButton(window, L"浏览…", browseId, 519, 200, 59, 32);
         control(window, L"BUTTON", L"开机自启", WS_TABSTOP | BS_AUTOCHECKBOX,
                 startupId, 393, 303, 185, 24);
-        roundedButton(window, L"取消", IDCANCEL, 305, 412, 77, 34);
-        roundedButton(window, L"应用并重置", applyId, 390, 412, 108, 34);
-        roundedButton(window, L"保存", saveId, 506, 412, 90, 34);
+        roundedButton(window, L"取消", IDCANCEL, 305, settingsFooter, 77, 34);
+        roundedButton(window, L"应用并重置", applyId, 390, settingsFooter, 108, 34);
+        roundedButton(window, L"保存", saveId, 506, settingsFooter, 90, 34);
         updateSettingsFont(window, dpi);
         return 0;
     }

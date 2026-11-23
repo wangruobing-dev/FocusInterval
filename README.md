@@ -23,6 +23,7 @@ Closing the window keeps the timer and reminders active in the system tray. To s
 - The app shows random eye-rest reminders and scheduled short-break reminders. Click **开始休息** to rest immediately. Unanswered reminders open the rest screen after 3 minutes by default. Set **未处理提醒后自动开始休息** to 1–60 minutes under **计时与提醒**. Saving this setting alone preserves your focus time and applies to the next reminder. Focus time pauses during rest and resumes if it was running before.
 - By default, an eye-rest reminder is skipped when the next short break is five minutes away or closer. Set the threshold to `0` to disable early suppression. If both reminders are due together, the short break takes priority.
 - Eye-rest reminders are light blue and short-break reminders are warm apricot.
+- Set the interval rest and short break durations independently under **计时与提醒**. Their defaults are 10 and 15 seconds, respectively. Each accepts 1–3600 seconds or 1–60 minutes and remembers its selected unit. Saving these durations preserves focus progress and applies to the next rest. A legacy saved duration carries over to interval rests.
 - Adjust the timer panel opacity or choose a solid sage green or image background. **开机自启** (Start at Windows sign-in) is off by default. When enabled, the app opens in the tray and starts timing automatically.
 
 ### Upgrade or move FocusInterval

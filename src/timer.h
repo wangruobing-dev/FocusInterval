@@ -10,7 +10,8 @@ struct Timing {
     int eyeMin = 5;
     int eyeMax = 10;
     int breakMinutes = 50;
-    int restSeconds = 10;
+    int eyeRestSeconds = 10;
+    int shortRestSeconds = 15;
     int idleMinutes = 120;
     int skipEyeMinutes = 5;
     int forceRestMinutes = 3;
@@ -31,6 +32,7 @@ public:
     void advance(Seconds now);
     void startRest(Seconds now);
     void setForceRestMinutes(int minutes) { timing_.forceRestMinutes = minutes; }
+    void setRestDurations(int eyeSeconds, int shortSeconds);
 
     State state() const { return state_; }
     Reminder reminder() const { return reminder_; }

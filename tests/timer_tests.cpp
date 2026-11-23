@@ -44,21 +44,35 @@ int main() {
     timer.advance(601);
     check(timer.remaining(601) == 599, "next round counts down");
     timer.startRest(601);
-    check(timer.state() == State::resting && timer.restRemaining(602) == 9, "manual rest");
+    check(timer.state() == State::resting && timer.restRemaining(602) == 14, "manual short break defaults to 15 seconds");
     check(timer.roundNumber(610) == 2 && timer.remaining(610) == 599, "rest freezes the countdown");
-    timer.advance(611);
-    check(timer.state() == State::running && timer.elapsed(611) == 601, "resume after rest");
+    timer.advance(616);
+    check(timer.state() == State::running && timer.elapsed(616) == 601, "resume after rest");
     check(timer.reminder() == Reminder::none, "break de-duplicated");
-    timer.advance(1210);
-    check(timer.reminder() == Reminder::shortBreak && timer.roundNumber(1210) == 3 &&
-          timer.remaining(1210) == 600,
+    timer.advance(1215);
+    check(timer.reminder() == Reminder::shortBreak && timer.roundNumber(1215) == 3 &&
+          timer.remaining(1215) == 600,
           "second break restarts the countdown");
     check(timer.pendingGraceMinutes() == 3, "default grace is three minutes");
-    timer.advance(1389);
+    timer.advance(1394);
     check(timer.state() == State::running, "default grace has one second left");
-    timer.advance(1390);
+    timer.advance(1395);
     check(timer.state() == State::resting, "automatic rest");
-    check(timer.restRemaining(1390) == 10, "full rest duration");
+    check(timer.restRemaining(1395) == 15, "automatic short break defaults to 15 seconds");
+
+    auto eye = running(timing, 1);
+    eye.advance(60);
+    check(eye.reminder() == Reminder::eye, "eye reminder due");
+    eye.startRest(60);
+    check(eye.restRemaining(60) == 10, "eye rest defaults to 10 seconds");
+    eye.setRestDurations(120, 45);
+    check(eye.restRemaining(61) == 9, "saving durations keeps the active rest deadline");
+    eye.advance(70);
+    eye.advance(130);
+    check(eye.reminder() == Reminder::eye, "next eye reminder due");
+    eye.advance(310);
+    check(eye.state() == State::resting && eye.restRemaining(310) == 120,
+          "automatic eye rest uses configured duration");
 
     timing.skipEyeMinutes = 5;
     auto secondCycle = running(timing, 5);
@@ -66,8 +80,8 @@ int main() {
     check(secondCycle.reminder() == Reminder::none, "initial skip");
     secondCycle.advance(600);
     secondCycle.startRest(600);
-    secondCycle.advance(610);
-    secondCycle.advance(910);
+    secondCycle.advance(615);
+    secondCycle.advance(915);
     check(secondCycle.reminder() == Reminder::none, "skip repeats past zero");
 
     timing.skipEyeMinutes = 0;
@@ -91,8 +105,10 @@ int main() {
     check(custom.nextWake(600) == 660, "background wake uses the configured deadline");
     custom.advance(659);
     check(custom.state() == State::running, "custom grace has one second left");
+    custom.setRestDurations(120, 45);
     custom.advance(660);
-    check(custom.state() == State::resting, "custom grace expires at the deadline");
+    check(custom.state() == State::resting && custom.restRemaining(660) == 45,
+          "short break uses its configured duration when the grace expires");
 
     auto paused = running(timing, 5);
     paused.toggle(10);
@@ -114,5 +130,5 @@ int main() {
     check(slept.roundNumber(1250) == 3 && slept.remaining(1250) == 550, "delayed wake catches up by elapsed time");
     slept.startRest(1250);
     slept.advance(1300);
-    check(slept.elapsed(1300) == 1290, "rest ends at its deadline even after a delayed wake");
+    check(slept.elapsed(1300) == 1285, "rest ends at its deadline even after a delayed wake");
 }

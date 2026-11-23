@@ -77,12 +77,18 @@ void Timer::startRest(Seconds now) {
     if (state_ == State::resting) {
         return;
     }
+    const auto duration = reminder_ == Reminder::shortBreak ? timing_.shortRestSeconds : timing_.eyeRestSeconds;
     resumeAfterRest_ = state_ == State::running;
     freeze(now);
     state_ = State::resting;
     reminder_ = Reminder::none;
     pendingGraceMinutes_ = 0;
-    restEnds_ = now + timing_.restSeconds;
+    restEnds_ = now + duration;
+}
+
+void Timer::setRestDurations(int eyeSeconds, int shortSeconds) {
+    timing_.eyeRestSeconds = eyeSeconds;
+    timing_.shortRestSeconds = shortSeconds;
 }
 
 void Timer::advance(Seconds now) {

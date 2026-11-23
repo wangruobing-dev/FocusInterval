@@ -78,7 +78,10 @@ bool validSettings(const Settings& settings) {
     const auto& t = settings.timing;
     return inRange(t.eyeMin, 1, 60) && inRange(t.eyeMax, 1, 60) &&
            t.eyeMin < t.eyeMax && inRange(t.breakMinutes, 1, 600) &&
-           inRange(t.restSeconds, 1, 3600) && inRange(t.idleMinutes, 30, 1440) &&
+           inRange(t.eyeRestSeconds, 1, maxRestSeconds) && inRange(t.shortRestSeconds, 1, maxRestSeconds) &&
+           (!settings.eyeRestInMinutes || t.eyeRestSeconds % secondsInMinute == 0) &&
+           (!settings.shortRestInMinutes || t.shortRestSeconds % secondsInMinute == 0) &&
+           inRange(t.idleMinutes, 30, 1440) &&
            inRange(t.skipEyeMinutes, 0, 600) &&
            inRange(t.forceRestMinutes, minForceRestMinutes, maxForceRestMinutes) &&
            inRange(settings.opacity, 10, 95) &&
@@ -89,6 +92,8 @@ bool validSettings(const Settings& settings) {
 
 Settings loadSettings() {
     Settings settings;
+    int eyeRestInMinutes = 0;
+    int shortRestInMinutes = 0;
     std::ifstream stream(dataDirectory() / settingsFile, std::ios::binary);
     std::string line;
     while (std::getline(stream, line)) {
@@ -109,7 +114,14 @@ Settings loadSettings() {
         } else if (key == "breakMinutes") {
             readNumber(value, t.breakMinutes, 1, 600);
         } else if (key == "restSeconds") {
-            readNumber(value, t.restSeconds, 1, 3600);
+            // Keep the legacy key for the interval rest.
+            readNumber(value, t.eyeRestSeconds, 1, maxRestSeconds);
+        } else if (key == "shortRestSeconds") {
+            readNumber(value, t.shortRestSeconds, 1, maxRestSeconds);
+        } else if (key == "eyeRestInMinutes") {
+            readNumber(value, eyeRestInMinutes, 0, 1);
+        } else if (key == "shortRestInMinutes") {
+            readNumber(value, shortRestInMinutes, 0, 1);
         } else if (key == "idleMinutes") {
             readNumber(value, t.idleMinutes, 30, 1440);
         } else if (key == "skipEyeMinutes") {
@@ -122,6 +134,8 @@ Settings loadSettings() {
             settings.imagePath = fromUtf8(std::string(value));
         }
     }
+    settings.eyeRestInMinutes = eyeRestInMinutes == 1 && settings.timing.eyeRestSeconds % secondsInMinute == 0;
+    settings.shortRestInMinutes = shortRestInMinutes == 1 && settings.timing.shortRestSeconds % secondsInMinute == 0;
     const Timing defaults;
     if (settings.timing.eyeMin >= settings.timing.eyeMax) {
         settings.timing.eyeMin = defaults.eyeMin;
@@ -154,7 +168,10 @@ void saveSettings(const Settings& settings) {
         stream << "eyeMin=" << t.eyeMin << '\n'
                << "eyeMax=" << t.eyeMax << '\n'
                << "breakMinutes=" << t.breakMinutes << '\n'
-               << "restSeconds=" << t.restSeconds << '\n'
+               << "restSeconds=" << t.eyeRestSeconds << '\n'
+               << "shortRestSeconds=" << t.shortRestSeconds << '\n'
+               << "eyeRestInMinutes=" << settings.eyeRestInMinutes << '\n'
+               << "shortRestInMinutes=" << settings.shortRestInMinutes << '\n'
                << "idleMinutes=" << t.idleMinutes << '\n'
                << "skipEyeMinutes=" << t.skipEyeMinutes << '\n'
                << "forceRestMinutes=" << t.forceRestMinutes << '\n'
