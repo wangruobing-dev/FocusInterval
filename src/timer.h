@@ -14,7 +14,7 @@ struct Timing {
     int shortRestSeconds = 15;
     int idleMinutes = 120;
     int skipEyeMinutes = 5;
-    int forceRestMinutes = 3;
+    int forceRestSeconds = 180;
 };
 
 enum class State { paused, running, resting };
@@ -31,12 +31,12 @@ public:
     void activity(Seconds now);
     void advance(Seconds now);
     void startRest(Seconds now);
-    void setForceRestMinutes(int minutes) { timing_.forceRestMinutes = minutes; }
+    void setForceRestSeconds(int seconds) { timing_.forceRestSeconds = seconds; }
     void setRestDurations(int eyeSeconds, int shortSeconds);
 
     State state() const { return state_; }
     Reminder reminder() const { return reminder_; }
-    int pendingGraceMinutes() const { return pendingGraceMinutes_; }
+    int pendingGraceSeconds() const { return pendingGraceSeconds_; }
     Seconds elapsed(Seconds now) const;
     Seconds remaining(Seconds now) const;
     std::int64_t roundNumber(Seconds now) const;
@@ -59,7 +59,7 @@ private:
     Seconds nextEye_ = 0;
     Seconds nextBreak_ = 0;
     Seconds forceRestAt_ = 0;
-    int pendingGraceMinutes_ = 0;
+    int pendingGraceSeconds_ = 0;
     Seconds restEnds_ = 0;
     bool resumeAfterRest_ = false;
     bool autoStopped_ = false;

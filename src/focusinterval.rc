@@ -1,3 +1,28 @@
 #include "resource.h"
+#include <winver.h>
 
 IDI_FOCUSINTERVAL ICON "focusinterval.ico"
+
+1 VERSIONINFO
+ FILEVERSION FOCUSINTERVAL_VERSION_MAJOR,FOCUSINTERVAL_VERSION_MINOR,FOCUSINTERVAL_VERSION_PATCH,0
+ PRODUCTVERSION FOCUSINTERVAL_VERSION_MAJOR,FOCUSINTERVAL_VERSION_MINOR,FOCUSINTERVAL_VERSION_PATCH,0
+ FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
+ FILEOS VOS_NT_WINDOWS32
+ FILETYPE VFT_APP
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "FileDescription", "FocusInterval"
+            VALUE "FileVersion", FOCUSINTERVAL_VERSION
+            VALUE "OriginalFilename", "FocusInterval.exe"
+            VALUE "ProductName", "FocusInterval"
+            VALUE "ProductVersion", FOCUSINTERVAL_VERSION
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END

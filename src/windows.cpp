@@ -6,6 +6,7 @@
 #include <commctrl.h>
 #include <commdlg.h>
 #include <shellapi.h>
+#include <shellscalingapi.h>
 #include <windowsx.h>
 #include <wincodec.h>
 #include <winhttp.h>
@@ -53,6 +54,8 @@ constexpr int settingsId = 103;
 constexpr int exitId = 104;
 constexpr int showId = 105;
 constexpr int restId = 106;
+constexpr int aboutId = 107;
+constexpr int previewDoneId = 108;
 constexpr int firstFieldId = 201;
 constexpr int imageModeId = 208;
 constexpr int imagePathId = 209;
@@ -65,6 +68,10 @@ constexpr int eyeRestId = 204;
 constexpr int shortRestId = 215;
 constexpr int eyeRestUnitId = 216;
 constexpr int shortRestUnitId = 217;
+constexpr int forceRestUnitId = 218;
+constexpr int zoomId = 219;
+constexpr int previewAlertId = 220;
+constexpr int resetAlertId = 221;
 constexpr COLORREF sage = RGB(220, 230, 218);
 constexpr COLORREF surface = RGB(235, 241, 233);
 constexpr COLORREF paper = RGB(246, 248, 243);
@@ -341,11 +348,30 @@ LRESULT CALLBACK settingsProc(HWND, UINT, WPARAM, LPARAM);
 LRESULT CALLBACK alertProc(HWND, UINT, WPARAM, LPARAM);
 LRESULT CALLBACK restProc(HWND, UINT, WPARAM, LPARAM);
 
+struct AlertGesture {
+    explicit AlertGesture(bool isPreview = false) : preview(isPreview) {}
+
+    bool preview;
+    bool active = false;
+    bool moved = false;
+    bool onButton = false;
+    int edges = 0;
+    POINT origin{};
+    RECT bounds{};
+    focus::AlertPlacement placement;
+};
+
 struct Application {
     HINSTANCE instance;
     HWND window = nullptr;
     HWND settingsWindow = nullptr;
     HWND alertWindow = nullptr;
+    HWND previewWindow = nullptr;
+    AlertGesture alertGesture;
+    AlertGesture previewGesture{true};
+    std::optional<focus::AlertPlacement> editedAlert;
+    bool shownGraceInMinutes = true;
+    bool aboutOpen = false;
     std::vector<HWND> restWindows;
     Settings settings;
     std::mt19937 random{std::random_device{}()};
@@ -438,6 +464,12 @@ struct Application {
     }
 
     void showAlert(Reminder kind);
+    void showAlertPreview();
+    void beginAlertRest(HWND source);
+    void openAbout();
+    UINT preferredMainDpi(HWND target) const;
+    UINT mainDpi(HWND target) const;
+    void sizeMain() const;
     void showRest();
     void update();
     void openSettings();
@@ -446,7 +478,7 @@ struct Application {
     void layoutMain() const {
         RECT bounds{};
         GetClientRect(window, &bounds);
-        const auto dpi = GetDpiForWindow(window);
+        const auto dpi = mainDpi(window);
         const int width = scaled(105, dpi);
         const int gap = scaled(12, dpi);
         const int x = (bounds.right - (width * 3 + gap * 2)) / 2;
@@ -479,6 +511,39 @@ struct Application {
 };
 
 Application* app = nullptr;
+
+UINT Application::preferredMainDpi(HWND target) const {
+    const auto dpi = GetDpiForWindow(target);
+    const auto requested = MulDiv(dpi, settings.mainZoom, 100);
+    MONITORINFO monitor{sizeof(monitor)};
+    if (!GetMonitorInfoW(MonitorFromWindow(target, MONITOR_DEFAULTTONEAREST), &monitor)) return requested;
+    const auto& work = monitor.rcWork;
+    return std::max(1, std::min({requested, MulDiv(work.right - work.left, 96, 445),
+                               MulDiv(work.bottom - work.top, 96, 370)}));
+}
+
+UINT Application::mainDpi(HWND target) const {
+    RECT bounds{};
+    GetClientRect(target, &bounds);
+    return std::max(1, std::min({static_cast<int>(preferredMainDpi(target)),
+        MulDiv(bounds.right, 96, 365), MulDiv(bounds.bottom, 96, 285)}));
+}
+
+void Application::sizeMain() const {
+    if (IsZoomed(window) || IsIconic(window)) return;
+    MONITORINFO monitor{sizeof(monitor)};
+    if (!GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &monitor)) return;
+    RECT bounds{};
+    GetWindowRect(window, &bounds);
+    const auto& work = monitor.rcWork;
+    const auto dpi = preferredMainDpi(window);
+    const LONG width = std::min<LONG>(scaled(760, dpi), work.right - work.left);
+    const LONG height = std::min<LONG>(scaled(520, dpi), work.bottom - work.top);
+    const LONG x = std::clamp(bounds.left, work.left, work.right - width);
+    const LONG y = std::clamp(bounds.top, work.top, work.bottom - height);
+    SetWindowPos(window, nullptr, x, y, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
 
 HWND control(HWND owner, const wchar_t* kind, const wchar_t* title, DWORD style, int id,
              int x, int y, int width, int height, DWORD extended = 0) {
@@ -515,18 +580,22 @@ HWND roundedButton(HWND owner, const wchar_t* title, int id, int x, int y, int w
     return button;
 }
 
+UINT alertDpi(HWND window);
+
 bool paintButton(HWND parent, const DRAWITEMSTRUCT& item) {
     if (item.CtlType != ODT_BUTTON || (GetWindowLongPtrW(item.hwndItem, GWL_STYLE) & BS_TYPEMASK) != BS_OWNERDRAW) {
         return false;
     }
-    const auto dpi = GetDpiForWindow(parent);
+    const bool onMain = parent == app->window;
+    const bool onAlert = item.CtlID == restId || item.CtlID == previewDoneId;
+    const auto dpi = onMain ? app->mainDpi(parent) : onAlert ? alertDpi(parent) : GetDpiForWindow(parent);
     const bool disabled = (item.itemState & ODS_DISABLED) != 0;
     const bool down = (item.itemState & ODS_SELECTED) != 0;
     DWORD_PTR hovered = 0;
     GetWindowSubclass(item.hwndItem, buttonAppearance, 1, &hovered);
-    const bool primary = item.CtlID == toggleId || item.CtlID == saveId || item.CtlID == restId;
-    const bool onMain = parent == app->window;
-    const auto* reminderColors = item.CtlID == restId ? &alertColors(app->shownReminder) : nullptr;
+    const bool primary = item.CtlID == toggleId || item.CtlID == saveId || item.CtlID == restId || item.CtlID == previewDoneId;
+    const auto* reminderColors = item.CtlID == restId ? &alertColors(app->shownReminder) :
+                                 item.CtlID == previewDoneId ? &breakAlert : nullptr;
     if (onMain) {
         POINT origin{};
         MapWindowPoints(item.hwndItem, parent, &origin, 1);
@@ -539,7 +608,8 @@ bool paintButton(HWND parent, const DRAWITEMSTRUCT& item) {
             RestoreDC(item.hDC, saved);
         }
     } else {
-        const auto under = reminderColors ? reminderColors->background : item.CtlID == browseId ? paper : surface;
+        const bool onSettingsCard = item.CtlID == browseId || item.CtlID == previewAlertId || item.CtlID == resetAlertId;
+        const auto under = reminderColors ? reminderColors->background : onSettingsCard ? paper : surface;
         fill(item.hDC, item.rcItem, under);
     }
 
@@ -561,28 +631,142 @@ bool paintButton(HWND parent, const DRAWITEMSTRUCT& item) {
     return true;
 }
 
+MONITORINFOEXW monitorInfo(HMONITOR monitor) {
+    MONITORINFOEXW info{sizeof(info)};
+    GetMonitorInfoW(monitor, &info);
+    return info;
+}
+
+std::wstring monitorIdentity(const MONITORINFOEXW& info) {
+    DISPLAY_DEVICEW display{sizeof(display)};
+    if (EnumDisplayDevicesW(info.szDevice, 0, &display, EDD_GET_DEVICE_INTERFACE_NAME) && *display.DeviceID) {
+        return display.DeviceID;
+    }
+    return info.szDevice;
+}
+
+UINT monitorDpi(HMONITOR monitor) {
+    UINT x = 0, y = 0;
+    return SUCCEEDED(GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &x, &y)) ? x : GetDpiForSystem();
+}
+
+struct MonitorSearch {
+    const std::wstring& device;
+    HMONITOR found = nullptr;
+};
+
+BOOL CALLBACK matchMonitor(HMONITOR monitor, HDC, LPRECT, LPARAM data) {
+    auto& search = *reinterpret_cast<MonitorSearch*>(data);
+    if (search.device != monitorIdentity(monitorInfo(monitor))) return TRUE;
+    search.found = monitor;
+    return FALSE;
+}
+
+SIZE alertSize(const focus::AlertPlacement& placement, UINT dpi, const RECT& work) {
+    return SIZE{std::min<LONG>(scaled(placement.width, dpi), work.right - work.left),
+                std::min<LONG>(scaled(placement.height, dpi), work.bottom - work.top)};
+}
+
+RECT alertBounds(const focus::AlertPlacement& placement) {
+    MonitorSearch search{placement.monitor};
+    if (!placement.monitor.empty()) {
+        EnumDisplayMonitors(nullptr, nullptr, matchMonitor, reinterpret_cast<LPARAM>(&search));
+    }
+    const auto monitor = search.found ? search.found : MonitorFromWindow(app->window, MONITOR_DEFAULTTONEAREST);
+    const auto work = monitorInfo(monitor).rcWork;
+    const auto dpi = monitorDpi(monitor);
+    const auto size = alertSize(placement, dpi, work);
+    const LONG spareX = work.right - work.left - size.cx;
+    const LONG spareY = work.bottom - work.top - size.cy;
+    const auto gap = scaled(12, dpi);
+    const LONG x = search.found ? MulDiv(spareX, placement.x, focus::alertPositionScale)
+                                : std::max<LONG>(0, spareX - gap);
+    const LONG y = search.found ? MulDiv(spareY, placement.y, focus::alertPositionScale)
+                                : std::max<LONG>(0, spareY - gap);
+    return RECT{work.left + x, work.top + y, work.left + x + size.cx, work.top + y + size.cy};
+}
+
+void moveAlert(HWND window, const RECT& bounds) {
+    SetWindowPos(window, nullptr, bounds.left, bounds.top, bounds.right - bounds.left,
+                 bounds.bottom - bounds.top, SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+HWND createAlert(AlertGesture& state, const focus::AlertPlacement& placement) {
+    const auto bounds = alertBounds(placement);
+    const DWORD exStyle = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | (state.preview ? 0 : WS_EX_NOACTIVATE);
+    return CreateWindowExW(exStyle, alertClass, state.preview ? L"调整提醒弹窗" : L"FocusInterval 提醒",
+        WS_POPUP | WS_BORDER | WS_CLIPCHILDREN, bounds.left, bounds.top, bounds.right - bounds.left,
+        bounds.bottom - bounds.top, state.preview ? app->settingsWindow : nullptr,
+        nullptr, app->instance, &state);
+}
+
 void Application::showAlert(Reminder kind) {
     closeAlert();
-    const auto monitor = MonitorFromWindow(window, MONITOR_DEFAULTTOPRIMARY);
-    MONITORINFO info{sizeof(info)};
-    if (GetMonitorInfoW(monitor, &info)) {
-        const UINT dpi = GetDpiForWindow(window);
-        const int width = scaled(320, dpi);
-        const int height = scaled(165, dpi);
-        const int gap = scaled(12, dpi);
-        alertWindow = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-            alertClass, L"FocusInterval 提醒", WS_POPUP | WS_BORDER, info.rcWork.right - width - gap,
-            info.rcWork.bottom - height - gap, width, height, nullptr, nullptr, instance, nullptr);
-        if (alertWindow) {
-            ShowWindow(alertWindow, SW_SHOWNOACTIVATE);
-            return;
-        }
+    alertWindow = createAlert(alertGesture, settings.alert);
+    if (alertWindow) {
+        ShowWindow(alertWindow, SW_SHOWNOACTIVATE);
+        return;
     }
 
     if (kind == Reminder::eye) {
         notify(L"闭眼提醒", L"该闭眼休息一下了。");
     } else {
         notify(L"小休提醒", L"小休时间到了。");
+    }
+}
+
+void Application::showAlertPreview() {
+    if (!previewWindow) {
+        previewWindow = createAlert(previewGesture, editedAlert ? *editedAlert : settings.alert);
+    }
+    if (previewWindow) {
+        ShowWindow(previewWindow, SW_SHOW);
+        SetForegroundWindow(previewWindow);
+        SetFocus(GetDlgItem(previewWindow, previewDoneId));
+    } else {
+        MessageBoxW(settingsWindow, L"无法显示提醒弹窗预览。", L"FocusInterval", MB_OK | MB_ICONERROR);
+    }
+}
+
+void Application::beginAlertRest(HWND source) {
+    const auto previous = shownReminder;
+    update();
+    if (source != alertWindow || previous == Reminder::none || timer.reminder() != previous) return;
+    timer.startRest(nowSeconds());
+    update();
+}
+
+constexpr wchar_t aboutContent[] = L"版本 " FOCUSINTERVAL_VERSION L"\n\n"
+    L"<a href=\"https://github.com/wangruobing-dev/FocusInterval\">GitHub 项目仓库</a>\n"
+    L"<a href=\"https://www.bilibili.com/zh-Hans/video/BV1naLozQEBq/\">灵感来源 · 为什么我能每天学习10小时</a>";
+
+HRESULT CALLBACK aboutLink(HWND window, UINT message, WPARAM, LPARAM param, LONG_PTR) {
+    if (message == TDN_HYPERLINK_CLICKED) {
+        const auto url = reinterpret_cast<const wchar_t*>(param);
+        if (reinterpret_cast<INT_PTR>(ShellExecuteW(window, L"open", url, nullptr, nullptr, SW_SHOWNORMAL)) <= 32) {
+            MessageBoxW(window, L"无法打开链接，请检查默认浏览器设置。", L"FocusInterval", MB_OK | MB_ICONWARNING);
+        }
+    }
+    return S_OK;
+}
+
+void Application::openAbout() {
+    if (aboutOpen) return;
+    TASKDIALOGCONFIG dialog{sizeof(dialog)};
+    dialog.hwndParent = settingsWindow ? settingsWindow : window;
+    dialog.hInstance = instance;
+    dialog.dwFlags = TDF_ENABLE_HYPERLINKS | TDF_ALLOW_DIALOG_CANCELLATION;
+    dialog.dwCommonButtons = TDCBF_CLOSE_BUTTON;
+    dialog.pszWindowTitle = L"关于 FocusInterval";
+    dialog.pszMainIcon = MAKEINTRESOURCEW(IDI_FOCUSINTERVAL);
+    dialog.pszMainInstruction = L"FocusInterval";
+    dialog.pszContent = aboutContent;
+    dialog.pfCallback = aboutLink;
+    aboutOpen = true;
+    const auto result = TaskDialogIndirect(&dialog, nullptr, nullptr, nullptr);
+    aboutOpen = false;
+    if (FAILED(result)) {
+        MessageBoxW(dialog.hwndParent, L"无法打开关于窗口。", L"FocusInterval", MB_OK | MB_ICONERROR);
     }
 }
 
@@ -626,7 +810,10 @@ void Application::update() {
     if (pending != shownReminder) {
         shownReminder = pending;
         if (pending == Reminder::none) closeAlert();
-        else showAlert(pending);
+        else {
+            shownGraceInMinutes = settings.forceRestInMinutes;
+            showAlert(pending);
+        }
     }
     if (current == State::resting) {
         showRest();
@@ -653,7 +840,7 @@ void Application::update() {
     if (IsWindowVisible(window) && !IsIconic(window)) {
         RECT bounds{};
         GetClientRect(window, &bounds);
-        const auto panel = timerPanel(bounds, GetDpiForWindow(window));
+        const auto panel = timerPanel(bounds, mainDpi(window));
         InvalidateRect(window, &panel, FALSE);
     }
     if (timer.takeAutoStopped()) {
@@ -677,7 +864,7 @@ constexpr std::array settingsRows{
     FieldLayout{203, 244, 226, 60, L"小休间隔", L"分钟"},
     FieldLayout{eyeRestId, 244, 262, 45, L"间隔休息时长", L"", eyeRestUnitId},
     FieldLayout{shortRestId, 244, 296, 45, L"小休时长", L"", shortRestUnitId},
-    FieldLayout{forceRestId, 244, 330, 60, L"未处理提醒后自动开始休息", L"分钟"},
+    FieldLayout{forceRestId, 244, 330, 45, L"未处理提醒后自动开始休息", L"", forceRestUnitId},
     FieldLayout{205, 244, 364, 60, L"无操作自动停止", L"分钟"},
     FieldLayout{206, 490, 110, 64, L"不透明度", L"%"},
 };
@@ -688,11 +875,13 @@ struct RestDurationField {
     int unitId;
     int focus::Timing::*seconds;
     bool Settings::*inMinutes;
+    int minimum = 1;
 };
 
 constexpr std::array restDurationFields{
     RestDurationField{eyeRestId, eyeRestUnitId, &focus::Timing::eyeRestSeconds, &Settings::eyeRestInMinutes},
     RestDurationField{shortRestId, shortRestUnitId, &focus::Timing::shortRestSeconds, &Settings::shortRestInMinutes},
+    RestDurationField{forceRestId, forceRestUnitId, &focus::Timing::forceRestSeconds, &Settings::forceRestInMinutes, 0},
 };
 
 template <typename SettingsType>
@@ -725,6 +914,7 @@ void updateSettingsFont(HWND window, UINT dpi) {
     for (const auto& field : restDurationFields) {
         SendDlgItemMessageW(window, field.unitId, CB_SETITEMHEIGHT, static_cast<WPARAM>(-1), scaled(25, dpi));
     }
+    SendDlgItemMessageW(window, zoomId, CB_SETITEMHEIGHT, static_cast<WPARAM>(-1), scaled(25, dpi));
     if (previous) DeleteObject(previous);
 }
 
@@ -753,13 +943,15 @@ void paintSettings(HWND window, HDC dc, const RECT& bounds) {
     fill(dc, bounds, surface);
     label(L"设置", 24, 18, 595, 52, 24, true, ink);
     card(24, 67, 363, 407);
-    card(376, 67, 596, 244);
-    card(376, 256, 596, 345);
+    card(376, 67, 596, 314);
+    card(376, 326, 596, 407);
     label(L"计时与提醒", 41, 79, 343, 108, 17, true, ink);
     label(L"外观", 393, 79, 579, 107, 17, true, ink);
-    label(L"启动", 393, 266, 579, 295, 17, true, ink);
+    label(L"启动", 393, 335, 579, 364, 17, true, ink);
     label(L"背景", 393, 151, 480, 183, 13, false, ink);
+    label(L"主窗口缩放", 393, 237, 483, 269, 13, false, ink);
     for (const auto& row : settingsRows) {
+        if (row.id == forceRestId) label(L"0 立即休息", 41, 350, 225, 363, 11, false, quiet);
         if (row.id == 207) label(L"0 为关闭", 41, 208, 225, 221, 11, false, quiet);
         if (!row.unitId) {
             label(row.unit, row.x + row.width + 9, row.y, row.x + row.width + 48, row.y + 32, 12,
@@ -790,7 +982,8 @@ void writeSettingsControls(HWND window) {
         SetDlgItemInt(window, field.valueId, static_cast<UINT>(inMinutes ? seconds / focus::secondsInMinute : seconds), FALSE);
         SendDlgItemMessageW(window, field.unitId, CB_SETCURSEL, inMinutes ? 1 : 0, 0);
     }
-    SetDlgItemInt(window, forceRestId, static_cast<UINT>(t.forceRestMinutes), FALSE);
+    const auto zoom = std::ranges::find(focus::mainZoomLevels, stored.mainZoom);
+    SendDlgItemMessageW(window, zoomId, CB_SETCURSEL, zoom - focus::mainZoomLevels.begin(), 0);
     SendDlgItemMessageW(window, imageModeId, CB_SETCURSEL, stored.imagePath.empty() ? 0 : 1, 0);
     SetDlgItemTextW(window, imagePathId, stored.imagePath.c_str());
     CheckDlgButton(window, startupId, startupEnabled() ? BST_CHECKED : BST_UNCHECKED);
@@ -843,6 +1036,11 @@ bool timingEqual(const focus::Timing& a, const focus::Timing& b) {
 
 void Application::acceptSettings(bool apply) {
     auto edited = settings;
+    if (editedAlert) edited.alert = *editedAlert;
+    const auto zoom = SendDlgItemMessageW(settingsWindow, zoomId, CB_GETCURSEL, 0, 0);
+    if (zoom >= 0 && zoom < static_cast<LRESULT>(focus::mainZoomLevels.size())) {
+        edited.mainZoom = focus::mainZoomLevels[static_cast<std::size_t>(zoom)];
+    }
     auto& t = edited.timing;
     for (const auto& [id, field] : numberFields(edited)) {
         BOOL translated = FALSE;
@@ -857,10 +1055,15 @@ void Application::acceptSettings(bool apply) {
     for (const auto& field : restDurationFields) {
         const bool inMinutes = SendDlgItemMessageW(settingsWindow, field.unitId, CB_GETCURSEL, 0, 0) == 1;
         const int factor = inMinutes ? focus::secondsInMinute : 1;
+        const auto input = controlText(GetDlgItem(settingsWindow, field.valueId));
         BOOL translated = FALSE;
         const auto value = GetDlgItemInt(settingsWindow, field.valueId, &translated, FALSE);
-        if (!translated || value == 0 || value > static_cast<UINT>(focus::maxRestSeconds / factor)) {
-            MessageBoxW(settingsWindow, L"休息时长须为 1–3600 秒或 1–60 分钟。", L"FocusInterval 设置",
+        const bool digits = !input.empty() && std::ranges::all_of(input, [](wchar_t n) { return n >= L'0' && n <= L'9'; });
+        if (!digits || !translated || value < static_cast<UINT>(field.minimum) ||
+            value > static_cast<UINT>(focus::maxRestSeconds / factor)) {
+            const auto message = field.minimum == 0 ? L"等待时间须为 0–3600 秒或 0–60 分钟。"
+                                                    : L"休息时长须为 1–3600 秒或 1–60 分钟。";
+            MessageBoxW(settingsWindow, message, L"FocusInterval 设置",
                         MB_OK | MB_ICONWARNING);
             SetFocus(GetDlgItem(settingsWindow, field.valueId));
             return;
@@ -868,15 +1071,6 @@ void Application::acceptSettings(bool apply) {
         t.*field.seconds = static_cast<int>(value) * factor;
         edited.*field.inMinutes = inMinutes;
     }
-    BOOL translated = FALSE;
-    const auto grace = GetDlgItemInt(settingsWindow, forceRestId, &translated, FALSE);
-    if (!translated || grace < focus::minForceRestMinutes || grace > focus::maxForceRestMinutes) {
-        MessageBoxW(settingsWindow, L"自动开始休息的等待时间须为 1–60 分钟。", L"FocusInterval 设置",
-                    MB_OK | MB_ICONWARNING);
-        SetFocus(GetDlgItem(settingsWindow, forceRestId));
-        return;
-    }
-    t.forceRestMinutes = static_cast<int>(grace);
     if (SendDlgItemMessageW(settingsWindow, imageModeId, CB_GETCURSEL, 0, 0) == 1) {
         edited.imagePath = controlText(GetDlgItem(settingsWindow, imagePathId));
         if (edited.imagePath.empty()) {
@@ -905,7 +1099,17 @@ void Application::acceptSettings(bool apply) {
     if (!updateStartupAndSettings(edited, startup)) return;
 
     const bool reset = apply || !timingEqual(settings.timing, edited.timing);
+    const bool newZoom = settings.mainZoom != edited.mainZoom;
     settings = std::move(edited);
+    if (editedAlert && alertWindow) {
+        SendMessageW(alertWindow, WM_CANCELMODE, 0, 0);
+        moveAlert(alertWindow, alertBounds(settings.alert));
+    }
+    if (newZoom) {
+        sizeMain();
+        layoutMain();
+        RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+    }
     if (newBackground) {
         background = std::move(picture);
         backgroundLoaded = true;
@@ -914,7 +1118,7 @@ void Application::acceptSettings(bool apply) {
     if (reset) {
         timer.reset(settings.timing, nowSeconds());
     } else {
-        timer.setForceRestMinutes(settings.timing.forceRestMinutes);
+        timer.setForceRestSeconds(settings.timing.forceRestSeconds);
         timer.setRestDurations(settings.timing.eyeRestSeconds, settings.timing.shortRestSeconds);
     }
     DestroyWindow(settingsWindow);
@@ -947,7 +1151,7 @@ void drawTimerDisplay(HDC dc, RECT area, UINT dpi) {
 }
 
 void paintTimer(HWND window, HDC dc, const RECT& bounds) {
-    const auto dpi = GetDpiForWindow(window);
+    const auto dpi = app->mainDpi(window);
     app->background.paint(dc, bounds);
     const auto area = timerPanel(bounds, dpi);
     const LONG width = area.right - area.left;
@@ -980,19 +1184,52 @@ void paintTimer(HWND window, HDC dc, const RECT& bounds) {
     drawTimerDisplay(dc, area, dpi);
 }
 
+UINT alertDpi(HWND window) {
+    RECT bounds{};
+    GetClientRect(window, &bounds);
+    return std::max(1, std::min({static_cast<int>(GetDpiForWindow(window)),
+        MulDiv(bounds.right, 96, 290), MulDiv(bounds.bottom, 96, 144)}));
+}
+
+void layoutAlert(HWND window, bool preview) {
+    RECT bounds{};
+    GetClientRect(window, &bounds);
+    const auto dpi = alertDpi(window);
+    const int width = scaled(134, dpi);
+    const int top = (bounds.bottom - scaled(144, dpi)) / 2;
+    MoveWindow(GetDlgItem(window, preview ? previewDoneId : restId), (bounds.right - width) / 2,
+               top + scaled(94, dpi), width, scaled(39, dpi), TRUE);
+}
+
 void paintAlert(HWND window, HDC dc, const RECT& bounds) {
-    const UINT dpi = GetDpiForWindow(window);
+    const UINT dpi = alertDpi(window);
+    const auto& gesture = *reinterpret_cast<AlertGesture*>(GetWindowLongPtrW(window, GWLP_USERDATA));
     const bool eye = app->shownReminder == Reminder::eye;
-    const auto& colors = alertColors(app->shownReminder);
+    const auto& colors = gesture.preview ? breakAlert : alertColors(app->shownReminder);
     fill(dc, bounds, colors.background);
-    textAt(dc, eye ? L"闭眼提醒" : L"小休提醒", RECT{0, scaled(12, dpi), bounds.right,
-           scaled(41, dpi)}, scaled(21, dpi), true, colors.text);
-    textAt(dc, eye ? L"闭眼休息一下，放松眼睛。" : L"小休时间到了，离开屏幕活动一下。",
-           RECT{0, scaled(46, dpi), bounds.right, scaled(67, dpi)}, scaled(15, dpi),
-           false, colors.text);
-    const auto grace = std::to_wstring(app->timer.pendingGraceMinutes());
-    textAt(dc, grace + L" 分钟内未处理将开始强制休息。", RECT{0, scaled(69, dpi), bounds.right,
-           scaled(90, dpi)}, scaled(14, dpi), false, colors.text);
+    const LONG top = (bounds.bottom - scaled(144, dpi)) / 2;
+    const auto row = [&](int first, int last) {
+        return RECT{0, top + scaled(first, dpi), bounds.right, top + scaled(last, dpi)};
+    };
+    const auto heading = gesture.preview ? L"提醒弹窗预览" : eye ? L"闭眼提醒" : L"小休提醒";
+    const auto instruction = gesture.preview ? L"拖动卡片移动，拖动边缘调整大小。" :
+        eye ? L"闭眼休息一下，放松眼睛。" : L"小休时间到了，离开屏幕活动一下。";
+    textAt(dc, heading, row(3, 32), scaled(21, dpi), true, colors.text);
+    textAt(dc, instruction, row(35, 58), scaled(15, dpi), false, colors.text);
+    const bool minutes = app->shownGraceInMinutes;
+    const auto seconds = app->timer.pendingGraceSeconds();
+    const auto grace = std::to_wstring(minutes ? seconds / focus::secondsInMinute : seconds);
+    const auto detail = gesture.preview ? std::wstring(L"完成调整后，在设置页保存。") :
+        grace + (minutes ? L" 分钟" : L" 秒") + L"内未处理将开始休息。";
+    textAt(dc, detail, row(60, 82), scaled(14, dpi), false, colors.text);
+    if (gesture.preview) {
+        for (int i : {6, 10, 14}) {
+            const int offset = scaled(i, dpi);
+            const int edge = scaled(4, dpi);
+            MoveToEx(dc, bounds.right - offset, bounds.bottom - edge, nullptr);
+            LineTo(dc, bounds.right - edge, bounds.bottom - offset);
+        }
+    }
 }
 
 void paintRest(HWND window, HDC dc, const RECT& bounds) {
@@ -1037,6 +1274,7 @@ void paintWindow(HWND window, Painter painter) {
 }
 
 constexpr wchar_t trayOpenLabel[] = L"打开 FocusInterval";
+constexpr wchar_t trayAboutLabel[] = L"关于 FocusInterval";
 constexpr wchar_t trayExitLabel[] = L"退出";
 
 void paintTrayMenuItem(HWND window, const DRAWITEMSTRUCT& item) {
@@ -1048,7 +1286,7 @@ void paintTrayMenuItem(HWND window, const DRAWITEMSTRUCT& item) {
     if (selected) rounded(item.hDC, bounds, scaled(12, dpi), sage, sage);
     bounds.left += scaled(12, dpi);
     const bool opening = item.itemID == showId;
-    textAt(item.hDC, opening ? trayOpenLabel : trayExitLabel, bounds, scaled(14, dpi),
+    textAt(item.hDC, opening ? trayOpenLabel : item.itemID == aboutId ? trayAboutLabel : trayExitLabel, bounds, scaled(14, dpi),
            opening, ink, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 }
 
@@ -1069,7 +1307,8 @@ void trayMenu(HWND window, POINT point) {
         InsertMenuItemW(menu, position, TRUE, &item);
     };
     insert(0, showId, trayOpenLabel);
-    insert(1, exitId, trayExitLabel);
+    insert(1, aboutId, trayAboutLabel);
+    insert(2, exitId, trayExitLabel);
     SetMenuDefaultItem(menu, showId, FALSE);
     SetForegroundWindow(window);
     const UINT command = TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_RETURNCMD,
@@ -1095,7 +1334,7 @@ LRESULT CALLBACK mainProc(HWND window, UINT message, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_GETMINMAXINFO: {
         auto& sizes = *reinterpret_cast<MINMAXINFO*>(lp);
-        const auto dpi = GetDpiForWindow(window);
+        const auto dpi = app->preferredMainDpi(window);
         sizes.ptMinTrackSize = POINT{scaled(445, dpi), scaled(370, dpi)};
         return 0;
     }
@@ -1109,7 +1348,17 @@ LRESULT CALLBACK mainProc(HWND window, UINT message, WPARAM wp, LPARAM lp) {
         if (app->window) app->schedule(nowSeconds());
         return 0;
     case WM_DPICHANGED: {
-        const auto& target = *reinterpret_cast<const RECT*>(lp);
+        auto target = *reinterpret_cast<const RECT*>(lp);
+        if (!IsZoomed(window) && !IsIconic(window)) {
+            const auto monitor = MonitorFromRect(&target, MONITOR_DEFAULTTONEAREST);
+            const auto work = monitorInfo(monitor).rcWork;
+            const LONG width = std::min(target.right - target.left, work.right - work.left);
+            const LONG height = std::min(target.bottom - target.top, work.bottom - work.top);
+            target.left = std::clamp(target.left, work.left, work.right - width);
+            target.top = std::clamp(target.top, work.top, work.bottom - height);
+            target.right = target.left + width;
+            target.bottom = target.top + height;
+        }
         SetWindowPos(window, nullptr, target.left, target.top, target.right - target.left,
                      target.bottom - target.top, SWP_NOZORDER | SWP_NOACTIVATE);
         return 0;
@@ -1119,7 +1368,19 @@ LRESULT CALLBACK mainProc(HWND window, UINT message, WPARAM wp, LPARAM lp) {
             app->closeRest();
             app->showRest();
         }
-        return 0;
+        [[fallthrough]];
+    case WM_SETTINGCHANGE:
+        if (message == WM_DISPLAYCHANGE || wp == SPI_SETWORKAREA) {
+            if (app->alertWindow) {
+                SendMessageW(app->alertWindow, WM_CANCELMODE, 0, 0);
+                moveAlert(app->alertWindow, alertBounds(app->settings.alert));
+            }
+            if (app->previewWindow) {
+                SendMessageW(app->previewWindow, WM_CANCELMODE, 0, 0);
+                moveAlert(app->previewWindow, alertBounds(app->editedAlert ? *app->editedAlert : app->settings.alert));
+            }
+        }
+        break;
     case WM_POWERBROADCAST:
         if (wp == PBT_APMRESUMEAUTOMATIC || wp == PBT_APMRESUMESUSPEND) app->update();
         return TRUE;
@@ -1135,7 +1396,9 @@ LRESULT CALLBACK mainProc(HWND window, UINT message, WPARAM wp, LPARAM lp) {
     }
     case WM_MENUCHAR: {
         const auto key = towlower(LOWORD(wp));
-        if (key == L'o' || key == L'x') return MAKELRESULT(key == L'o' ? 0 : 1, MNC_EXECUTE);
+        if (key == L'o') return MAKELRESULT(0, MNC_EXECUTE);
+        if (key == L'a') return MAKELRESULT(1, MNC_EXECUTE);
+        if (key == L'x') return MAKELRESULT(2, MNC_EXECUTE);
         break;
     }
     case WM_DRAWITEM:
@@ -1191,12 +1454,11 @@ LRESULT CALLBACK mainProc(HWND window, UINT message, WPARAM wp, LPARAM lp) {
                 app->update();
             }
             break;
-        case restId:
-            app->timer.startRest(nowSeconds());
-            app->update();
-            break;
         case settingsId:
             app->openSettings();
+            break;
+        case aboutId:
+            app->openAbout();
             break;
         case exitId:
             DestroyWindow(window);
@@ -1237,7 +1499,7 @@ LRESULT CALLBACK settingsProc(HWND window, UINT message, WPARAM wp, LPARAM lp) {
         for (const auto& row : settingsRows) {
             const int labelX = row.x < 300 ? 41 : 393;
             control(window, L"STATIC", row.label, SS_NOPREFIX | SS_CENTERIMAGE, 0,
-                    labelX, row.y, row.x - labelX - 8, row.id == 207 ? 20 : 32);
+                    labelX, row.y, row.x - labelX - 8, row.id == 207 || row.id == forceRestId ? 20 : 32);
             const auto edit = settingsEdit(window, row, ES_NUMBER);
             SendMessageW(edit, EM_SETLIMITTEXT, 4, 0);
             if (row.unitId) {
@@ -1255,7 +1517,16 @@ LRESULT CALLBACK settingsProc(HWND window, UINT message, WPARAM wp, LPARAM lp) {
         SendMessageW(path, EM_SETCUEBANNER, FALSE, reinterpret_cast<LPARAM>(L"图片路径或 URL"));
         roundedButton(window, L"浏览…", browseId, 519, 200, 59, 32);
         control(window, L"BUTTON", L"开机自启", WS_TABSTOP | BS_AUTOCHECKBOX,
-                startupId, 393, 303, 185, 24);
+                startupId, 393, 370, 185, 24);
+        const auto zoom = control(window, L"COMBOBOX", L"", WS_TABSTOP | CBS_DROPDOWNLIST,
+                                  zoomId, 490, 240, 88, 216);
+        for (const int level : focus::mainZoomLevels) {
+            const auto label = std::to_wstring(level) + L"%";
+            SendMessageW(zoom, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str()));
+        }
+        roundedButton(window, L"调整提醒弹窗", previewAlertId, 393, 275, 108, 29);
+        roundedButton(window, L"恢复默认", resetAlertId, 507, 275, 71, 29);
+        roundedButton(window, L"关于", aboutId, 24, settingsFooter, 78, 34);
         roundedButton(window, L"取消", IDCANCEL, 305, settingsFooter, 77, 34);
         roundedButton(window, L"应用并重置", applyId, 390, settingsFooter, 108, 34);
         roundedButton(window, L"保存", saveId, 506, settingsFooter, 90, 34);
@@ -1322,6 +1593,16 @@ LRESULT CALLBACK settingsProc(HWND window, UINT message, WPARAM wp, LPARAM lp) {
         case imageModeId:
             if (HIWORD(wp) == CBN_SELCHANGE) enableImageControls(window);
             break;
+        case previewAlertId:
+            app->showAlertPreview();
+            break;
+        case resetAlertId:
+            app->editedAlert = focus::AlertPlacement{};
+            if (app->previewWindow) DestroyWindow(app->previewWindow);
+            break;
+        case aboutId:
+            app->openAbout();
+            break;
         case browseId:
             browseImage(window);
             break;
@@ -1342,6 +1623,8 @@ LRESULT CALLBACK settingsProc(HWND window, UINT message, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_DESTROY:
         if (const auto font = RemovePropW(window, settingsFontKey)) DeleteObject(font);
+        if (app->previewWindow) DestroyWindow(app->previewWindow);
+        app->editedAlert.reset();
         app->settingsWindow = nullptr;
         if (IsWindow(app->window)) {
             EnableWindow(app->window, TRUE);
@@ -1352,11 +1635,200 @@ LRESULT CALLBACK settingsProc(HWND window, UINT message, WPARAM wp, LPARAM lp) {
     return DefWindowProcW(window, message, wp, lp);
 }
 
-LRESULT CALLBACK alertProc(HWND window, UINT message, WPARAM wp, LPARAM lp) {
-    switch (message) {
-    case WM_CREATE:
-        roundedButton(window, L"开始休息", restId, 92, 103, 134, 39, 0);
+enum AlertEdge { leftEdge = 1, topEdge = 2, rightEdge = 4, bottomEdge = 8 };
+
+const focus::AlertPlacement& currentPlacement(const AlertGesture& gesture) {
+    if (gesture.preview && app->editedAlert) return *app->editedAlert;
+    return app->settings.alert;
+}
+
+int resizeEdges(HWND window, POINT point) {
+    RECT bounds{};
+    GetWindowRect(window, &bounds);
+    const int grip = scaled(9, GetDpiForWindow(window));
+    const int horizontal = point.x < bounds.left + grip ? leftEdge :
+                           point.x >= bounds.right - grip ? rightEdge : 0;
+    const int vertical = point.y < bounds.top + grip ? topEdge :
+                         point.y >= bounds.bottom - grip ? bottomEdge : 0;
+    return horizontal | vertical;
+}
+
+void startAlertGesture(HWND window, AlertGesture& gesture, POINT point, bool button) {
+    if (gesture.active) return;
+    gesture.placement = currentPlacement(gesture);
+    gesture.origin = point;
+    gesture.onButton = button;
+    gesture.moved = false;
+    gesture.edges = gesture.preview && !button ? resizeEdges(window, point) : 0;
+    GetWindowRect(window, &gesture.bounds);
+    // A reminder opens without activation. A mouse press activates it so capture can follow the pointer across screens.
+    SetForegroundWindow(window);
+    SetCapture(window);
+    gesture.active = GetCapture() == window;
+    if (gesture.active && button) {
+        SendDlgItemMessageW(window, gesture.preview ? previewDoneId : restId, BM_SETSTATE, TRUE, 0);
+    }
+}
+
+void dragAlert(HWND window, AlertGesture& gesture, POINT point) {
+    const int dx = point.x - gesture.origin.x;
+    const int dy = point.y - gesture.origin.y;
+    if (!gesture.moved && !gesture.edges) {
+        const auto dpi = GetDpiForWindow(window);
+        if (std::abs(dx) < GetSystemMetricsForDpi(SM_CXDRAG, dpi) &&
+            std::abs(dy) < GetSystemMetricsForDpi(SM_CYDRAG, dpi)) return;
+    }
+    if (!gesture.moved && dx == 0 && dy == 0) return;
+    if (!gesture.moved && gesture.onButton) {
+        SendDlgItemMessageW(window, gesture.preview ? previewDoneId : restId, BM_SETSTATE, FALSE, 0);
+    }
+    gesture.moved = true;
+
+    RECT bounds = gesture.bounds;
+    if (gesture.edges) {
+        const auto monitor = MonitorFromRect(&gesture.bounds, MONITOR_DEFAULTTONEAREST);
+        const auto work = monitorInfo(monitor).rcWork;
+        const auto dpi = monitorDpi(monitor);
+        const LONG minimumWidth = std::min<LONG>(scaled(focus::minAlertWidth, dpi), bounds.right - bounds.left);
+        const LONG minimumHeight = std::min<LONG>(scaled(focus::minAlertHeight, dpi), bounds.bottom - bounds.top);
+        if (gesture.edges & leftEdge) bounds.left = std::clamp(bounds.left + dx, work.left, bounds.right - minimumWidth);
+        if (gesture.edges & rightEdge) bounds.right = std::clamp(bounds.right + dx, bounds.left + minimumWidth, work.right);
+        if (gesture.edges & topEdge) bounds.top = std::clamp(bounds.top + dy, work.top, bounds.bottom - minimumHeight);
+        if (gesture.edges & bottomEdge) bounds.bottom = std::clamp(bounds.bottom + dy, bounds.top + minimumHeight, work.bottom);
+    } else {
+        const auto monitor = MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST);
+        const auto work = monitorInfo(monitor).rcWork;
+        const auto size = alertSize(gesture.placement, monitorDpi(monitor), work);
+        const LONG x = point.x - MulDiv(gesture.origin.x - bounds.left, size.cx, bounds.right - bounds.left);
+        const LONG y = point.y - MulDiv(gesture.origin.y - bounds.top, size.cy, bounds.bottom - bounds.top);
+        bounds.left = std::clamp(x, work.left, work.right - size.cx);
+        bounds.top = std::clamp(y, work.top, work.bottom - size.cy);
+        bounds.right = bounds.left + size.cx;
+        bounds.bottom = bounds.top + size.cy;
+    }
+    moveAlert(window, bounds);
+}
+
+void rememberAlert(HWND window, const AlertGesture& gesture) {
+    auto placement = gesture.placement;
+    RECT bounds{};
+    GetWindowRect(window, &bounds);
+    const auto monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+    const auto info = monitorInfo(monitor);
+    const auto dpi = monitorDpi(monitor);
+    const auto& work = info.rcWork;
+    const LONG width = bounds.right - bounds.left;
+    const LONG height = bounds.bottom - bounds.top;
+    if (gesture.edges & (leftEdge | rightEdge)) {
+        placement.width = std::clamp(MulDiv(width, 96, dpi), focus::minAlertWidth, focus::maxAlertDimension);
+    }
+    if (gesture.edges & (topEdge | bottomEdge)) {
+        placement.height = std::clamp(MulDiv(height, 96, dpi), focus::minAlertHeight, focus::maxAlertDimension);
+    }
+    placement.monitor = monitorIdentity(info);
+    const auto relative = [](LONG offset, LONG travel) {
+        return travel > 0 ? std::clamp(MulDiv(offset, focus::alertPositionScale, travel), 0, focus::alertPositionScale) :
+                            focus::alertPositionScale;
+    };
+    placement.x = relative(bounds.left - work.left, work.right - work.left - width);
+    placement.y = relative(bounds.top - work.top, work.bottom - work.top - height);
+    if (gesture.preview) {
+        app->editedAlert = std::move(placement);
+    } else {
+        app->settings.alert = std::move(placement);
+        try {
+            focus::saveSettings(app->settings);
+        } catch (...) {
+            app->notify(L"保存失败", L"提醒弹窗的位置仅在本次运行中有效。");
+        }
+    }
+}
+
+LRESULT CALLBACK alertButtonInput(HWND button, UINT message, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR reference) {
+    if (message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK) {
+        auto& gesture = *reinterpret_cast<AlertGesture*>(reference);
+        POINT point{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        ClientToScreen(button, &point);
+        startAlertGesture(GetParent(button), gesture, point, true);
         return 0;
+    }
+    return DefSubclassProc(button, message, wp, lp);
+}
+
+LRESULT CALLBACK alertProc(HWND window, UINT message, WPARAM wp, LPARAM lp) {
+    if (message == WM_NCCREATE) {
+        const auto create = reinterpret_cast<const CREATESTRUCTW*>(lp);
+        SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(create->lpCreateParams));
+    }
+    const auto gesturePtr = reinterpret_cast<AlertGesture*>(GetWindowLongPtrW(window, GWLP_USERDATA));
+    if (!gesturePtr) return DefWindowProcW(window, message, wp, lp);
+    auto& gesture = *gesturePtr;
+    const auto mousePoint = [window, lp] {
+        POINT point{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        ClientToScreen(window, &point);
+        return point;
+    };
+    switch (message) {
+    case WM_CREATE: {
+        gesture.active = false;
+        const auto button = roundedButton(window, gesture.preview ? L"完成调整" : L"开始休息",
+                                          gesture.preview ? previewDoneId : restId, 0, 0, 134, 39);
+        if (button) {
+            SetWindowSubclass(button, alertButtonInput, 1, reinterpret_cast<DWORD_PTR>(&gesture));
+        }
+        layoutAlert(window, gesture.preview);
+        return 0;
+    }
+    case WM_SIZE:
+    case WM_DPICHANGED:
+        layoutAlert(window, gesture.preview);
+        InvalidateRect(window, nullptr, FALSE);
+        return 0;
+    case DM_GETDEFID:
+        if (gesture.preview) return MAKELRESULT(previewDoneId, DC_HASDEFID);
+        break;
+    case WM_LBUTTONDOWN:
+    case WM_LBUTTONDBLCLK:
+        startAlertGesture(window, gesture, mousePoint(), false);
+        return 0;
+    case WM_MOUSEMOVE:
+        if (gesture.active) dragAlert(window, gesture, mousePoint());
+        return 0;
+    case WM_LBUTTONUP:
+        if (gesture.active) {
+            dragAlert(window, gesture, mousePoint());
+            gesture.active = false;
+            ReleaseCapture();
+            const int button = gesture.preview ? previewDoneId : restId;
+            SendDlgItemMessageW(window, button, BM_SETSTATE, FALSE, 0);
+            if (gesture.moved) rememberAlert(window, gesture);
+            else if (!gesture.preview || gesture.onButton) SendMessageW(window, WM_COMMAND, button, 0);
+        }
+        return 0;
+    case WM_CAPTURECHANGED:
+        if (gesture.active) {
+            gesture.active = false;
+            SendDlgItemMessageW(window, gesture.preview ? previewDoneId : restId, BM_SETSTATE, FALSE, 0);
+            if (gesture.moved) moveAlert(window, alertBounds(currentPlacement(gesture)));
+        }
+        return 0;
+    case WM_CANCELMODE:
+        if (gesture.active && GetCapture() == window) ReleaseCapture();
+        return 0;
+    case WM_SETCURSOR:
+        if (gesture.preview && LOWORD(lp) == HTCLIENT) {
+            POINT point{};
+            GetCursorPos(&point);
+            const int edges = resizeEdges(window, point);
+            if (edges) {
+                const auto cursor = edges == (leftEdge | topEdge) || edges == (rightEdge | bottomEdge) ? IDC_SIZENWSE :
+                                    edges == (leftEdge | bottomEdge) || edges == (rightEdge | topEdge) ? IDC_SIZENESW :
+                                    edges & (leftEdge | rightEdge) ? IDC_SIZEWE : IDC_SIZENS;
+                SetCursor(LoadCursorW(nullptr, cursor));
+                return TRUE;
+            }
+        }
+        break;
     case WM_ERASEBKGND:
         return 1;
     case WM_DRAWITEM:
@@ -1365,12 +1837,21 @@ LRESULT CALLBACK alertProc(HWND window, UINT message, WPARAM wp, LPARAM lp) {
         paintWindow(window, paintAlert);
         return 0;
     case WM_COMMAND:
-        if (LOWORD(wp) == restId) PostMessageW(app->window, WM_COMMAND, restId, 0);
+        if (gesture.preview && (LOWORD(wp) == previewDoneId || LOWORD(wp) == IDCANCEL)) {
+            DestroyWindow(window);
+            if (app->settingsWindow) SetForegroundWindow(app->settingsWindow);
+        } else if (!gesture.preview && LOWORD(wp) == restId) {
+            app->beginAlertRest(window);
+        }
         return 0;
     case WM_CLOSE:
+        if (gesture.preview) DestroyWindow(window);
         return 0;
     case WM_DESTROY:
-        app->alertWindow = nullptr;
+        gesture.active = false;
+        if (GetCapture() == window) ReleaseCapture();
+        if (gesture.preview) app->previewWindow = nullptr;
+        else app->alertWindow = nullptr;
         return 0;
     }
     return DefWindowProcW(window, message, wp, lp);
@@ -1430,6 +1911,7 @@ int run(HINSTANCE instance, bool startup) {
         WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, scaled(760, dpi),
         scaled(520, dpi), nullptr, nullptr, instance, nullptr);
     if (!application.window) return 1;
+    if (app->settings.mainZoom != 100) app->sizeMain();
     app->layoutMain();
     const bool tray = app->addTray();
     if (startup) app->timer.toggle(nowSeconds());
@@ -1445,6 +1927,8 @@ int run(HINSTANCE instance, bool startup) {
             app->timer.activity(nowSeconds());
         }
         const auto dialog = app->settingsWindow;
+        const auto preview = app->previewWindow;
+        if (preview && GetAncestor(message.hwnd, GA_ROOT) == preview && IsDialogMessageW(preview, &message)) continue;
         if (dialog && IsDialogMessageW(dialog, &message)) continue;
         if (message.message == WM_KEYDOWN && message.wParam == VK_TAB && IsWindowEnabled(app->window) &&
             IsWindowVisible(app->window) && GetAncestor(message.hwnd, GA_ROOT) == app->window) {

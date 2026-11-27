@@ -53,7 +53,7 @@ int main() {
     check(timer.reminder() == Reminder::shortBreak && timer.roundNumber(1215) == 3 &&
           timer.remaining(1215) == 600,
           "second break restarts the countdown");
-    check(timer.pendingGraceMinutes() == 3, "default grace is three minutes");
+    check(timer.pendingGraceSeconds() == 180, "default grace is three minutes");
     timer.advance(1394);
     check(timer.state() == State::running, "default grace has one second left");
     timer.advance(1395);
@@ -92,23 +92,35 @@ int main() {
     check(pending.reminder() == Reminder::shortBreak, "pending eye replaced");
     check(pending.nextWake(600) == 780, "replacement gets a full grace period");
 
-    timing.forceRestMinutes = 2;
+    timing.forceRestSeconds = 75;
     auto custom = running(timing, 9);
     custom.advance(540);
-    check(custom.pendingGraceMinutes() == 2, "eye reminder uses configured grace");
-    custom.setForceRestMinutes(1);
-    check(custom.elapsed(559) == 559 && custom.pendingGraceMinutes() == 2,
+    check(custom.pendingGraceSeconds() == 75, "eye reminder uses configured grace");
+    custom.setForceRestSeconds(17);
+    check(custom.elapsed(559) == 559 && custom.pendingGraceSeconds() == 75,
           "changing grace keeps focus and the current reminder's grace");
     custom.advance(600);
-    check(custom.reminder() == Reminder::shortBreak && custom.pendingGraceMinutes() == 1,
+    check(custom.reminder() == Reminder::shortBreak && custom.pendingGraceSeconds() == 17,
           "replacement uses the newly configured grace");
-    check(custom.nextWake(600) == 660, "background wake uses the configured deadline");
-    custom.advance(659);
+    check(custom.nextWake(600) == 617, "background wake uses the configured deadline");
+    custom.advance(616);
     check(custom.state() == State::running, "custom grace has one second left");
     custom.setRestDurations(120, 45);
-    custom.advance(660);
-    check(custom.state() == State::resting && custom.restRemaining(660) == 45,
+    custom.advance(617);
+    check(custom.state() == State::resting && custom.restRemaining(617) == 45,
           "short break uses its configured duration when the grace expires");
+
+    Timing immediate = timing;
+    immediate.forceRestSeconds = 0;
+    auto instantEye = running(immediate, 1);
+    instantEye.advance(60);
+    check(instantEye.state() == State::resting && instantEye.reminder() == Reminder::none &&
+          instantEye.restRemaining(60) == 10 && instantEye.nextWake(60) == 70,
+          "zero grace starts eye rest without exposing a pending reminder");
+    auto instantBreak = running(immediate, 10);
+    instantBreak.advance(600);
+    check(instantBreak.state() == State::resting && instantBreak.reminder() == Reminder::none &&
+          instantBreak.restRemaining(600) == 15, "zero grace keeps the short break priority on a tie");
 
     auto paused = running(timing, 5);
     paused.toggle(10);

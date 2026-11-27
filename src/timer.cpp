@@ -18,7 +18,7 @@ void Timer::reset(Timing timing, Seconds now) {
     timing_ = timing;
     state_ = State::paused;
     reminder_ = Reminder::none;
-    pendingGraceMinutes_ = 0;
+    pendingGraceSeconds_ = 0;
     accumulated_ = 0;
     started_ = now;
     lastActivity_ = now;
@@ -69,8 +69,8 @@ void Timer::activity(Seconds now) {
 
 void Timer::showReminder(Reminder reminder, Seconds now) {
     reminder_ = reminder;
-    pendingGraceMinutes_ = timing_.forceRestMinutes;
-    forceRestAt_ = now + pendingGraceMinutes_ * secondsPerMinute;
+    pendingGraceSeconds_ = timing_.forceRestSeconds;
+    forceRestAt_ = now + pendingGraceSeconds_;
 }
 
 void Timer::startRest(Seconds now) {
@@ -82,7 +82,7 @@ void Timer::startRest(Seconds now) {
     freeze(now);
     state_ = State::resting;
     reminder_ = Reminder::none;
-    pendingGraceMinutes_ = 0;
+    pendingGraceSeconds_ = 0;
     restEnds_ = now + duration;
 }
 
@@ -106,7 +106,7 @@ void Timer::advance(Seconds now) {
         if (now - lastActivity_ >= timing_.idleMinutes * secondsPerMinute) {
             freeze(now);
             reminder_ = Reminder::none;
-            pendingGraceMinutes_ = 0;
+            pendingGraceSeconds_ = 0;
             autoStopped_ = true;
             return;
         }

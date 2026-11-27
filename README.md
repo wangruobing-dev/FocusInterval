@@ -4,10 +4,11 @@
 
 FocusInterval is a lightweight focus timer for 64-bit Windows 10 and 11. It is built with C++20 and Win32 and ships as a portable executable.
 
-## What's new
+## What's new in v1.2.0
 
-- Rounded buttons and a rounded timer panel. The Start/Pause button stands out from Reset and Settings.
-- Settings are grouped into Timing & reminders, Appearance, and Startup. Save is available with Enter.
+- About FocusInterval links to the GitHub project and its inspiration.
+- Move and resize reminder cards, and scale the main timer independently.
+- Set the automatic rest delay in seconds or minutes, including zero for an immediate rest.
 
 ## Run the portable app
 
@@ -20,15 +21,22 @@ Closing the window keeps the timer and reminders active in the system tray. To s
 ### Timer and reminders
 
 - Start, pause, resume, or reset a session. Each round counts down from the short-break interval. At zero, the next round begins and total focus time keeps accumulating. Reset returns to round 1.
-- The app shows random eye-rest reminders and scheduled short-break reminders. Click **开始休息** to rest immediately. Unanswered reminders open the rest screen after 3 minutes by default. Set **未处理提醒后自动开始休息** to 1–60 minutes under **计时与提醒**. Saving this setting alone preserves your focus time and applies to the next reminder. Focus time pauses during rest and resumes if it was running before.
+- The app shows random eye-rest reminders and scheduled short-break reminders. Click the reminder card or **开始休息** to rest immediately. The automatic rest delay defaults to 3 minutes. **未处理提醒后自动开始休息** accepts 0–3600 seconds or 0–60 minutes. Set it to zero to open the rest screen as soon as the reminder is due. Saving the delay preserves focus time and any current reminder’s deadline. The new delay applies to the next reminder. Focus time pauses during rest and resumes if it was running before.
 - By default, an eye-rest reminder is skipped when the next short break is five minutes away or closer. Set the threshold to `0` to disable early suppression. If both reminders are due together, the short break takes priority.
 - Eye-rest reminders are light blue and short-break reminders are warm apricot.
 - Set the interval rest and short break durations independently under **计时与提醒**. Their defaults are 10 and 15 seconds, respectively. Each accepts 1–3600 seconds or 1–60 minutes and remembers its selected unit. Saving these durations preserves focus progress and applies to the next rest. A legacy saved duration carries over to interval rests.
 - Adjust the timer panel opacity or choose a solid sage green or image background. **开机自启** (Start at Windows sign-in) is off by default. When enabled, the app opens in the tray and starts timing automatically.
 
+### Reminder placement and main window zoom
+
+- Open **调整提醒弹窗** (Adjust reminder popup) under **外观** (Appearance). Drag the card to move it and drag an edge or corner to resize. Choose **完成调整** (Done), then save the settings. Both reminder types share placement and size. **恢复默认** restores the default bottom-right placement and size.
+- Drag a live reminder with the left mouse button to move it. The position is saved on release and the automatic rest deadline stays in effect.
+- **主窗口缩放** (Main window zoom) offers six levels from 75% to 200%, with 100% as the default. It combines with Windows display scaling and fits the available space.
+- Open **关于** (About) from Settings or the tray menu to view the version and links.
+
 ### Upgrade or move FocusInterval
 
-FocusInterval stores settings in `%LOCALAPPDATA%\FocusInterval`, so switching between portable builds does not require importing those settings. If you move the executable to a new folder and use sign-in startup, turn the startup option off and save, then turn it on and save again to register the new path.
+FocusInterval stores settings in `%LOCALAPPDATA%\FocusInterval`, so a new portable build can read your existing settings, including automatic rest delays saved in minutes. If you move the executable to a new folder and use sign-in startup, turn the startup option off and save, then turn it on and save again to register the new path.
 
 ### Import settings from Time Management
 
