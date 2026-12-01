@@ -1,5 +1,23 @@
 # Changelog
 
+## v1.3.0
+
+### 简体中文
+
+- 新增「提前自选」模式。达到最短间隔时，点击护眼绿「闭眼休息」按钮即可休息。达到最长间隔后进入常规提醒流程。原有随机提醒仍是默认模式。
+- 休息界面可选全屏或局部。局部窗口支持预览、拖动、调节尺寸和自定义提示文字。全屏与局部的文字大小可分别设置为 70%～160%。
+- 每轮默认可跳过一次闭眼休息，次数可设为 0～99。在提醒卡片或闭眼休息期间均可跳过。
+- 主窗口可显示下次闭眼提醒倒计时。桌面悬浮窗采用单行极简小框，可拖动并记住位置，也可选择显示本轮倒计时、下次闭眼提醒或两者。
+- 以上选项集中在「设置 → 休息和悬浮窗」。Windows 10/11 x64 提供独立 EXE 和便携 ZIP。
+
+### English
+
+- The new Early Choice mode offers a sage-green eye-rest button at the minimum interval and uses the standard reminder flow at the maximum. Random reminders remain the default.
+- Choose full-screen or compact rest windows. Preview, move, resize, and customize the compact window's message. Adjust full-screen and compact rest text independently from 70% to 160%.
+- Skip an eye rest from its reminder card or during the rest itself. Each round allows one skip by default, with a configurable limit from 0 to 99.
+- Show the next eye reminder countdown in the main window. The draggable, single-line desktop widget remembers its position and can display the round countdown, the eye reminder countdown, or both.
+- Find these options under **休息和悬浮窗** (Rest and widget) in Settings. A standalone EXE and a portable ZIP are available for Windows 10/11 x64.
+
 ## v1.2.0
 
 ### 简体中文

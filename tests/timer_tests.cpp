@@ -19,7 +19,93 @@ Timer running(Timing timing, int eyeMinutes) {
     return timer;
 }
 
+void testEarlyChoiceAndSkip() {
+    Timing timing;
+    timing.eyeMin = 1;
+    timing.eyeMax = 2;
+    timing.breakMinutes = 5;
+    timing.skipEyeMinutes = 0;
+    timing.eyeMode = EyeMode::earlyChoice;
+    auto timer = running(timing, 1);
+    timer.advance(59);
+    check(!timer.canStartEyeEarly(59) && timer.nextWake(59) == 60, "earliest boundary wakes hidden window");
+    timer.advance(60);
+    check(timer.canStartEyeEarly(60) && timer.eyeRemaining(60) == 60 &&
+          timer.reminder() == Reminder::none, "earliest boundary offers an optional rest");
+    timer.toggle(61);
+    check(!timer.canStartEyeEarly(500) && timer.eyeRemaining(500) == 59, "pause freezes the eye countdown");
+    timer.toggle(500);
+    check(timer.startEyeEarly(501) && timer.restKind() == Reminder::eye && timer.restRemaining(501) == 10,
+          "early click starts the configured eye rest");
+    const auto first = timer.eyeEvent();
+    check(timer.skipEyeRest(503, first) && timer.elapsed(503) == 62 &&
+          timer.state() == State::running && timer.eyeRemaining(503) == 120, "skip active rest resumes and rearms");
+    check(!timer.skipEyeRest(503, first) && timer.eyeSkipsLeft(503) == 0, "one skip per event and round");
+    timer.advance(622);
+    check(timer.reminder() == Reminder::none, "one second before the maximum");
+    timer.advance(623);
+    check(timer.reminder() == Reminder::eye && !timer.canStartEyeEarly(623), "maximum activates regular reminder");
+    check(!timer.skipEyeRest(623, timer.eyeEvent()), "exhausted quota blocks skipping reminders");
+    timer.advance(741);
+    check(timer.reminder() == Reminder::shortBreak && timer.eyeSkipsLeft(741) == 1 &&
+          !timer.skipEyeRest(741, timer.eyeEvent()), "round restores quota and short break cannot be skipped");
+    timer.startRest(741);
+    timer.advance(756);
+    check(timer.eyeRemaining(756) == 120, "short break replacing an eye reminder rearms the eye cycle");
+
+    timing.forceRestSeconds = 0;
+    auto instant = running(timing, 1);
+    check(!instant.startEyeEarly(120) && instant.state() == State::resting &&
+          instant.restKind() == Reminder::eye, "maximum wins against late early click with zero grace");
+    const auto expired = instant.eyeEvent();
+    check(!instant.skipEyeRest(130, expired) && instant.eyeSkipsLeft(130) == 1, "finished rest consumes no quota");
+    instant.reset(timing, 130);
+    check(instant.eyeSkipsLeft(130) == 1, "manual reset restores quota");
+
+    timing.forceRestSeconds = 30;
+    timing.skipEyeMinutes = 1;
+    timing.breakMinutes = 3;
+    auto avoided = running(timing, 1);
+    avoided.advance(119);
+    check(avoided.canStartEyeEarly(119) && avoided.nextWake(119) == 120, "avoidance cutoff is a wake boundary");
+    avoided.advance(120);
+    check(!avoided.canStartEyeEarly(120) && avoided.reminder() == Reminder::none &&
+          avoided.eyeRemaining(120) == 120, "maximum inside avoidance rearms without a reminder");
+    timing.skipEyeMinutes = 0;
+    timing.breakMinutes = 2;
+    auto tied = running(timing, 1);
+    tied.advance(123);
+    check(tied.reminder() == Reminder::shortBreak, "late wake handles short-break priority");
+
+    timing.breakMinutes = 10;
+    auto changed = running(timing, 1);
+    changed.advance(120);
+    changed.setEyeMode(EyeMode::random, 121);
+    check(changed.reminder() == Reminder::eye && changed.pendingGraceSeconds() == 30 &&
+          changed.elapsed(121) == 121, "switching modes preserves an existing reminder and progress");
+    check(changed.skipEyeRest(121, changed.eyeEvent()) && changed.eyeRemaining(121) == 60,
+          "skipping a pending reminder arms the selected mode");
+    changed.advance(181);
+    check(!changed.skipEyeRest(181, expired + 100), "stale input cannot skip the new reminder");
+    changed.setEyeSkipLimit(2);
+    check(changed.eyeSkipsLeft(181) == 1 && changed.skipEyeRest(181, changed.eyeEvent()),
+          "saving quota retains the number already used");
+    changed.setEyeSkipLimit(0);
+    check(changed.eyeSkipsLeft(181) == 0, "zero disables skipping");
+
+    auto active = running(timing, 1);
+    check(active.startEyeEarly(60), "early rest starts at the minimum");
+    active.setEyeMode(EyeMode::random, 63);
+    check(active.state() == State::resting && active.restRemaining(63) == 7,
+          "saving another mode retains the active rest deadline");
+    active.advance(72);
+    check(active.state() == State::running && active.elapsed(72) == 62 &&
+          active.eyeRemaining(72) == 58 && !active.canStartEyeEarly(72),
+          "after rest the selected mode starts from the actual completion");
+}
+
 int main() {
+    testEarlyChoiceAndSkip();
     Timing timing;
     timing.breakMinutes = 11;
     auto outside = running(timing, 5);

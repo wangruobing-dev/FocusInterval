@@ -62,6 +62,48 @@ std::string toUtf8(const std::wstring& value) {
     return result;
 }
 
+bool safeText(std::wstring_view value, std::size_t limit) {
+    return value.size() <= limit && value.find_first_of(L"\r\n") == std::wstring::npos &&
+           value.find(L'\0') == std::wstring::npos;
+}
+
+bool validPlacement(const AlertPlacement& placement) {
+    return inRange(placement.width, minAlertWidth, maxAlertDimension) &&
+           inRange(placement.height, minAlertHeight, maxAlertDimension) &&
+           inRange(placement.x, 0, alertPositionScale) &&
+           inRange(placement.y, 0, alertPositionScale) &&
+           safeText(placement.monitor, monitorIdLimit - 1);
+}
+
+void readPlacement(std::string_view key, std::string_view value, AlertPlacement& placement) {
+    if (key == "Width") {
+        readNumber(value, placement.width, minAlertWidth, maxAlertDimension);
+    } else if (key == "Height") {
+        readNumber(value, placement.height, minAlertHeight, maxAlertDimension);
+    } else if (key == "X") {
+        readNumber(value, placement.x, 0, alertPositionScale);
+    } else if (key == "Y") {
+        readNumber(value, placement.y, 0, alertPositionScale);
+    } else if (key == "Monitor" && value.size() < 4 * monitorIdLimit) {
+        auto monitor = fromUtf8(std::string(value));
+        if (safeText(monitor, monitorIdLimit - 1)) placement.monitor = std::move(monitor);
+    }
+}
+
+void writePlacement(std::ostream& stream, std::string_view prefix, const AlertPlacement& placement) {
+    stream << prefix << "Width=" << placement.width << '\n'
+           << prefix << "Height=" << placement.height << '\n'
+           << prefix << "Monitor=" << toUtf8(placement.monitor) << '\n'
+           << prefix << "X=" << placement.x << '\n'
+           << prefix << "Y=" << placement.y << '\n';
+}
+
+void readFlag(std::string_view value, bool& field) {
+    int number = field ? 1 : 0;
+    readNumber(value, number, 0, 1);
+    field = number == 1;
+}
+
 }  // namespace
 
 std::filesystem::path dataDirectory() {
@@ -90,17 +132,15 @@ bool validSettings(const Settings& settings) {
            inRange(t.forceRestSeconds, 0, maxRestSeconds) &&
            (!settings.forceRestInMinutes || t.forceRestSeconds % secondsInMinute == 0) &&
            std::ranges::find(mainZoomLevels, settings.mainZoom) != mainZoomLevels.end() &&
-           inRange(settings.alert.width, minAlertWidth, maxAlertDimension) &&
-           inRange(settings.alert.height, minAlertHeight, maxAlertDimension) &&
-           inRange(settings.alert.x, 0, alertPositionScale) &&
-           inRange(settings.alert.y, 0, alertPositionScale) &&
-           settings.alert.monitor.size() < monitorIdLimit &&
-           settings.alert.monitor.find_first_of(L"\r\n") == std::wstring::npos &&
-           settings.alert.monitor.find(L'\0') == std::wstring::npos &&
+           (t.eyeMode == EyeMode::random || t.eyeMode == EyeMode::earlyChoice) &&
+           inRange(t.eyeSkipLimit, 0, maxEyeSkips) &&
+           validPlacement(settings.alert) && validPlacement(settings.rest) && validPlacement(settings.widget) &&
+           safeText(settings.restText, maxRestText) &&
+           inRange(settings.fullRestTextPercent, minRestTextPercent, maxRestTextPercent) &&
+           inRange(settings.partialRestTextPercent, minRestTextPercent, maxRestTextPercent) &&
+           (settings.widgetRound || settings.widgetEye) &&
            inRange(settings.opacity, 10, 95) &&
-           settings.imagePath.size() < 32767 &&
-           settings.imagePath.find_first_of(L"\r\n") == std::wstring::npos &&
-           settings.imagePath.find(L'\0') == std::wstring::npos;
+           safeText(settings.imagePath, 32766);
 }
 
 Settings loadSettings() {
@@ -152,19 +192,35 @@ Settings loadSettings() {
             int zoom = 0;
             readNumber(value, zoom, mainZoomLevels.front(), mainZoomLevels.back());
             if (std::ranges::find(mainZoomLevels, zoom) != mainZoomLevels.end()) settings.mainZoom = zoom;
-        } else if (key == "alertWidth") {
-            readNumber(value, settings.alert.width, minAlertWidth, maxAlertDimension);
-        } else if (key == "alertHeight") {
-            readNumber(value, settings.alert.height, minAlertHeight, maxAlertDimension);
-        } else if (key == "alertMonitor" && value.size() < 4 * monitorIdLimit) {
-            auto monitor = fromUtf8(std::string(value));
-            if (monitor.size() < monitorIdLimit && monitor.find(L'\0') == std::wstring::npos) {
-                settings.alert.monitor = std::move(monitor);
-            }
-        } else if (key == "alertX") {
-            readNumber(value, settings.alert.x, 0, alertPositionScale);
-        } else if (key == "alertY") {
-            readNumber(value, settings.alert.y, 0, alertPositionScale);
+        } else if (key == "eyeMode") {
+            int mode = static_cast<int>(t.eyeMode);
+            readNumber(value, mode, 0, 1);
+            t.eyeMode = static_cast<EyeMode>(mode);
+        } else if (key == "eyeSkipLimit") {
+            readNumber(value, t.eyeSkipLimit, 0, maxEyeSkips);
+        } else if (key == "partialRest") {
+            readFlag(value, settings.partialRest);
+        } else if (key == "restText" && value.size() <= 4 * maxRestText) {
+            auto text = fromUtf8(std::string(value));
+            if (safeText(text, maxRestText)) settings.restText = std::move(text);
+        } else if (key == "showEyeCountdown") {
+            readFlag(value, settings.showEyeCountdown);
+        } else if (key == "widgetEnabled") {
+            readFlag(value, settings.widgetEnabled);
+        } else if (key == "fullRestTextPercent") {
+            readNumber(value, settings.fullRestTextPercent, minRestTextPercent, maxRestTextPercent);
+        } else if (key == "partialRestTextPercent") {
+            readNumber(value, settings.partialRestTextPercent, minRestTextPercent, maxRestTextPercent);
+        } else if (key == "widgetRound") {
+            readFlag(value, settings.widgetRound);
+        } else if (key == "widgetEye") {
+            readFlag(value, settings.widgetEye);
+        } else if (key.starts_with("alert")) {
+            readPlacement(key.substr(5), value, settings.alert);
+        } else if (key.starts_with("rest")) {
+            readPlacement(key.substr(4), value, settings.rest);
+        } else if (key.starts_with("widget")) {
+            readPlacement(key.substr(6), value, settings.widget);
         } else if (key == "opacity") {
             readNumber(value, settings.opacity, 10, 95);
         } else if (key == "imagePath" && value.size() < 4 * 32767) {
@@ -183,6 +239,10 @@ Settings loadSettings() {
     if (settings.timing.eyeMin >= settings.timing.eyeMax) {
         settings.timing.eyeMin = defaults.eyeMin;
         settings.timing.eyeMax = defaults.eyeMax;
+    }
+    if (!settings.widgetRound && !settings.widgetEye) {
+        settings.widgetRound = true;
+        settings.widgetEye = true;
     }
     if (!validSettings(settings)) {
         settings.imagePath.clear();
@@ -220,13 +280,21 @@ void saveSettings(const Settings& settings) {
                << "forceRestSeconds=" << t.forceRestSeconds << '\n'
                << "forceRestInMinutes=" << settings.forceRestInMinutes << '\n'
                << "mainZoom=" << settings.mainZoom << '\n'
-               << "alertWidth=" << settings.alert.width << '\n'
-               << "alertHeight=" << settings.alert.height << '\n'
-               << "alertMonitor=" << toUtf8(settings.alert.monitor) << '\n'
-               << "alertX=" << settings.alert.x << '\n'
-               << "alertY=" << settings.alert.y << '\n'
+               << "eyeMode=" << static_cast<int>(t.eyeMode) << '\n'
+               << "eyeSkipLimit=" << t.eyeSkipLimit << '\n'
+               << "partialRest=" << settings.partialRest << '\n'
+               << "restText=" << toUtf8(settings.restText) << '\n'
+               << "showEyeCountdown=" << settings.showEyeCountdown << '\n'
+               << "widgetEnabled=" << settings.widgetEnabled << '\n'
+               << "fullRestTextPercent=" << settings.fullRestTextPercent << '\n'
+               << "partialRestTextPercent=" << settings.partialRestTextPercent << '\n'
+               << "widgetRound=" << settings.widgetRound << '\n'
+               << "widgetEye=" << settings.widgetEye << '\n'
                << "opacity=" << settings.opacity << '\n'
                << "imagePath=" << toUtf8(settings.imagePath) << '\n';
+        writePlacement(stream, "alert", settings.alert);
+        writePlacement(stream, "rest", settings.rest);
+        writePlacement(stream, "widget", settings.widget);
         stream.close();
         if (!MoveFileExW(temporaryName, destination.c_str(),
                          MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {

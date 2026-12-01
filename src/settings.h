@@ -10,6 +10,10 @@ namespace focus {
 
 inline constexpr int secondsInMinute = 60;
 inline constexpr int maxRestSeconds = 3600;
+inline constexpr int maxEyeSkips = 99;
+inline constexpr int maxRestText = 120;
+inline constexpr int minRestTextPercent = 70;
+inline constexpr int maxRestTextPercent = 160;
 
 inline constexpr std::array mainZoomLevels{75, 100, 125, 150, 175, 200};
 inline constexpr int alertPositionScale = 10000;
@@ -34,6 +38,16 @@ struct Settings {
     bool forceRestInMinutes = true;
     int mainZoom = 100;
     AlertPlacement alert;
+    bool partialRest = false;
+    AlertPlacement rest{400, 220, {}, alertPositionScale / 2, alertPositionScale / 2};
+    std::wstring restText;
+    int fullRestTextPercent = 100;
+    int partialRestTextPercent = 100;
+    bool showEyeCountdown = false;
+    bool widgetEnabled = false;
+    bool widgetRound = true;
+    bool widgetEye = true;
+    AlertPlacement widget{320, 165, {}, alertPositionScale, 0};
 };
 
 [[nodiscard]] std::filesystem::path dataDirectory();

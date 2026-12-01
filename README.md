@@ -4,11 +4,13 @@
 
 FocusInterval is a lightweight focus timer for 64-bit Windows 10 and 11. It is built with C++20 and Win32 and ships as a portable executable.
 
-## What's new in v1.2.0
+## What's new in v1.3.0
 
-- About FocusInterval links to the GitHub project and its inspiration.
-- Move and resize reminder cards, and scale the main timer independently.
-- Set the automatic rest delay in seconds or minutes, including zero for an immediate rest.
+- Choose random reminders or the new Early Choice mode.
+- Use a customizable compact rest window and adjust text size for each rest view.
+- Skip eye rests within a per-round limit and track countdowns in a minimal desktop widget.
+
+See the [changelog](CHANGELOG.md#v130) for the full release notes.
 
 ## Run the portable app
 
@@ -33,6 +35,15 @@ Closing the window keeps the timer and reminders active in the system tray. To s
 - Drag a live reminder with the left mouse button to move it. The position is saved on release and the automatic rest deadline stays in effect.
 - **主窗口缩放** (Main window zoom) offers six levels from 75% to 200%, with 100% as the default. It combines with Windows display scaling and fits the available space.
 - Open **关于** (About) from Settings or the tray menu to view the version and links.
+
+### Eye-reminder modes, rest windows, and desktop widget
+
+Open **休息和悬浮窗** (Rest and widget) in Settings.
+
+- **Random reminders** pick a time between the configured minimum and maximum. **Early choice** shows an optional eye-rest button at the minimum. If you leave it alone until the maximum, the standard reminder takes over. Both modes respect the eye-reminder avoidance interval before short breaks.
+- The rest window defaults to full screen. Choose **局部** (Compact) to preview, move, and resize the window, or set its message. Choose Done and save to keep the changes. Set full-screen and compact rest text sizes independently from 70% to 160%. The compact preview updates as you change its text size. Reminder cards have their own placement and size.
+- Each focus round allows one eye-rest skip by default. You can skip from a pending eye reminder or during eye rest. Set the quota to zero to disable skipping. The quota resets at the next round. Short breaks still run as scheduled.
+- The optional main-window eye countdown and desktop widget can be enabled independently. The draggable widget fits a single line of text and can show either countdown or both. It stays visible when the main window is in the tray and hides during rest.
 
 ### Upgrade or move FocusInterval
 
