@@ -6,7 +6,7 @@
 
 namespace focus {
 
-enum class EyeMode { random, earlyChoice };
+enum class EyeMode { random = 0, earlyChoice = 1 };
 
 struct Timing {
     int eyeMin = 5;
@@ -17,7 +17,7 @@ struct Timing {
     int idleMinutes = 120;
     int skipEyeMinutes = 5;
     int forceRestSeconds = 180;
-    EyeMode eyeMode = EyeMode::random;
+    EyeMode eyeMode = EyeMode::earlyChoice;
     int eyeSkipLimit = 1;
 };
 

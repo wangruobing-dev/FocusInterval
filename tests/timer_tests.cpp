@@ -106,7 +106,15 @@ void testEarlyChoiceAndSkip() {
 
 int main() {
     testEarlyChoiceAndSkip();
+    Timing fresh;
+    check(fresh.eyeMode == EyeMode::earlyChoice, "new settings default to early choice");
+    check(static_cast<int>(EyeMode::random) == 0 && static_cast<int>(EyeMode::earlyChoice) == 1,
+          "legacy stored values continue to select the same mode");
+    auto firstRun = running(fresh, fresh.eyeMin);
+    check(firstRun.canStartEyeEarly(fresh.eyeMin * 60), "the default offers the early rest button");
+
     Timing timing;
+    timing.eyeMode = EyeMode::random;
     timing.breakMinutes = 11;
     auto outside = running(timing, 5);
     outside.advance(359);

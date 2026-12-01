@@ -558,27 +558,32 @@ struct Application {
 
 Application* app = nullptr;
 
-std::optional<int> readRestTextPercent(HWND window, int id) {
-    const auto input = controlText(GetDlgItem(window, id));
-    BOOL translated = FALSE;
-    const auto number = GetDlgItemInt(window, id, &translated, FALSE);
-    if (!translated || number < focus::minRestTextPercent || number > focus::maxRestTextPercent ||
-        !std::ranges::all_of(input, [](wchar_t c) { return c >= L'0' && c <= L'9'; })) {
-        return std::nullopt;
-    }
-    return static_cast<int>(number);
+int restTextPercent(HWND window, int id, int fallback) {
+    const auto slider = GetDlgItem(window, id);
+    return slider ? static_cast<int>(SendMessageW(slider, TBM_GETPOS, 0, 0)) : fallback;
+}
+
+std::optional<int> shownEyeSkips(Reminder kind) {
+    if (kind != Reminder::eye || app->settings.timing.eyeSkipLimit == 0) return std::nullopt;
+    return app->timer.eyeSkipsLeft(nowSeconds());
+}
+
+void drawEyeSkips(HDC dc, const RECT& bounds, UINT dpi, int count, COLORREF color) {
+    textAt(dc, L"本轮剩余 " + std::to_wstring(count) + L" 次", bounds, scaled(10, dpi), false, color);
 }
 
 UINT restTextDpi(HWND window, bool partial, bool preview = false) {
     int percent = partial ? app->settings.partialRestTextPercent : app->settings.fullRestTextPercent;
     if (preview && app->settingsWindow) {
-        percent = readRestTextPercent(app->settingsWindow, partialRestTextId).value_or(percent);
+        percent = restTextPercent(app->settingsWindow, partialRestTextId, percent);
     }
     RECT bounds{};
     GetClientRect(window, &bounds);
+    const bool hasSkipLabel = !preview && shownEyeSkips(app->timer.restKind()).has_value();
+    const int minHeight = partial ? (hasSkipLabel ? 142 : 132) : (hasSkipLabel ? 350 : 325);
     return std::max(1, std::min({MulDiv(GetDpiForWindow(window), percent, 100),
                                MulDiv(bounds.right, 96, partial ? 170 : 430),
-                               MulDiv(bounds.bottom, 96, partial ? 132 : 325)}));
+                               MulDiv(bounds.bottom, 96, minHeight)}));
 }
 
 
@@ -862,7 +867,9 @@ void Application::beginAlertRest(HWND source) {
     update();
 }
 
-constexpr wchar_t aboutContent[] = L"版本 " FOCUSINTERVAL_VERSION L"\n\n"
+constexpr wchar_t aboutContent[] = L"版本 " FOCUSINTERVAL_VERSION L"\n"
+    L"作者：王若冰\n"
+    L"联系邮箱：<a href=\"mailto:breeze3306@163.com\">breeze3306@163.com</a>\n\n"
     L"<a href=\"https://github.com/wangruobing-dev/FocusInterval\">GitHub 项目仓库</a>\n"
     L"<a href=\"https://www.bilibili.com/zh-Hans/video/BV1naLozQEBq/\">灵感来源 · 为什么我能每天学习10小时</a>";
 
@@ -870,7 +877,7 @@ HRESULT CALLBACK aboutLink(HWND window, UINT message, WPARAM, LPARAM param, LONG
     if (message == TDN_HYPERLINK_CLICKED) {
         const auto url = reinterpret_cast<const wchar_t*>(param);
         if (reinterpret_cast<INT_PTR>(ShellExecuteW(window, L"open", url, nullptr, nullptr, SW_SHOWNORMAL)) <= 32) {
-            MessageBoxW(window, L"无法打开链接，请检查默认浏览器设置。", L"FocusInterval", MB_OK | MB_ICONWARNING);
+            MessageBoxW(window, L"无法打开链接，请检查 Windows 默认应用设置。", L"FocusInterval", MB_OK | MB_ICONWARNING);
         }
     }
     return S_OK;
@@ -1098,7 +1105,7 @@ void createRestSettingsControls(HWND window) {
     const auto check = [&](const wchar_t* title, int id, int y) {
         control(window, L"BUTTON", title, WS_TABSTOP | BS_AUTOCHECKBOX, id, 393, y, 185, 25);
     };
-    settingsCombo(window, eyeModeId, 41, 115, 303, {L"模式一 · 随机提醒", L"模式二 · 提前自选"});
+    settingsCombo(window, eyeModeId, 41, 115, 303, {L"模式一 · 提前自选", L"模式二 · 随机提醒"});
     label(L"每轮可跳过闭眼休息", 41, 158, 170);
     const auto skips = control(window, L"EDIT", L"", WS_BORDER | WS_TABSTOP | ES_NUMBER | ES_AUTOHSCROLL,
                                eyeSkipsId, 229, 158, 66, 25);
@@ -1115,15 +1122,15 @@ void createRestSettingsControls(HWND window) {
     check(L"启用桌面悬浮窗", widgetEnabledId, 114);
     check(L"本轮倒计时", widgetRoundId, 146);
     check(L"下次闭眼提醒", widgetEyeId, 178);
-    const auto percent = [&](const wchar_t* title, int id, int y) {
-        label(title, 393, y, 105);
-        const auto edit = control(window, L"EDIT", L"", WS_BORDER | WS_TABSTOP | ES_NUMBER | ES_AUTOHSCROLL,
-                                  id, 505, y, 48, 25);
-        SendMessageW(edit, EM_SETLIMITTEXT, 3, 0);
-        label(L"%", 562, y, 19);
+    const auto textSlider = [&](const wchar_t* title, int id, int y) {
+        label(title, 393, y, 58);
+        const auto slider = control(window, TRACKBAR_CLASSW, title, WS_TABSTOP | TBS_NOTICKS,
+                                    id, 452, y, 86, 25);
+        SendMessageW(slider, TBM_SETRANGEMIN, FALSE, focus::minRestTextPercent);
+        SendMessageW(slider, TBM_SETRANGEMAX, TRUE, focus::maxRestTextPercent);
     };
-    percent(L"全屏休息", fullRestTextId, 276);
-    percent(L"局部休息", partialRestTextId, 309);
+    textSlider(L"全屏休息", fullRestTextId, 282);
+    textSlider(L"局部休息", partialRestTextId, 314);
     check(L"主窗口显示下次闭眼提醒", showEyeId, 373);
 }
 
@@ -1154,6 +1161,14 @@ void paintSettings(HWND window, HDC dc, const RECT& bounds) {
         label(L"闭眼提醒与休息", 41, 79, 343, 106, 17, true, ink);
         label(L"桌面悬浮窗", 393, 79, 579, 106, 17, true, ink);
         label(L"休息文字大小", 393, 245, 579, 272, 17, true, ink);
+        label(L"小", 455, 268, 471, 282, 10, false, quiet);
+        label(L"大", 526, 268, 542, 282, 10, false, quiet);
+        const auto sample = [&](int id, int y, int fallback) {
+            const int size = MulDiv(13, restTextPercent(window, id, fallback), 100);
+            textAt(dc, L"休息", box(dpi, 539, y, 585, y + 25), scaled(size, dpi), true, accentPressed);
+        };
+        sample(fullRestTextId, 282, app->settings.fullRestTextPercent);
+        sample(partialRestTextId, 314, app->settings.partialRestTextPercent);
         label(L"设为 0 关闭跳过", 41, 181, 344, 200, 11, false, quiet);
         label(L"拖动预览的边缘调整大小", 41, 311, 344, 335, 12, false, quiet);
 
@@ -1205,12 +1220,12 @@ void writeSettingsControls(HWND window) {
     SendDlgItemMessageW(window, imageModeId, CB_SETCURSEL, stored.imagePath.empty() ? 0 : 1, 0);
     SetDlgItemTextW(window, imagePathId, stored.imagePath.c_str());
     CheckDlgButton(window, startupId, startupEnabled() ? BST_CHECKED : BST_UNCHECKED);
-    SendDlgItemMessageW(window, eyeModeId, CB_SETCURSEL, static_cast<WPARAM>(t.eyeMode), 0);
+    SendDlgItemMessageW(window, eyeModeId, CB_SETCURSEL, t.eyeMode == focus::EyeMode::earlyChoice ? 0 : 1, 0);
     SetDlgItemInt(window, eyeSkipsId, t.eyeSkipLimit, FALSE);
     SendDlgItemMessageW(window, restStyleId, CB_SETCURSEL, stored.partialRest ? 1 : 0, 0);
     SetDlgItemTextW(window, restTextId, stored.restText.c_str());
-    SetDlgItemInt(window, fullRestTextId, stored.fullRestTextPercent, FALSE);
-    SetDlgItemInt(window, partialRestTextId, stored.partialRestTextPercent, FALSE);
+    SendDlgItemMessageW(window, fullRestTextId, TBM_SETPOS, TRUE, stored.fullRestTextPercent);
+    SendDlgItemMessageW(window, partialRestTextId, TBM_SETPOS, TRUE, stored.partialRestTextPercent);
     CheckDlgButton(window, showEyeId, stored.showEyeCountdown ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(window, widgetEnabledId, stored.widgetEnabled ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(window, widgetRoundId, stored.widgetRound ? BST_CHECKED : BST_UNCHECKED);
@@ -1272,17 +1287,8 @@ void Application::acceptSettings(bool apply) {
     edited.restText = controlText(GetDlgItem(settingsWindow, restTextId));
     edited.showEyeCountdown = checked(showEyeId);
     edited.widgetEnabled = checked(widgetEnabledId);
-    const auto fullTextPercent = readRestTextPercent(settingsWindow, fullRestTextId);
-    const auto partialTextPercent = readRestTextPercent(settingsWindow, partialRestTextId);
-    if (!fullTextPercent || !partialTextPercent) {
-        selectSettingsPage(settingsWindow, true);
-        MessageBoxW(settingsWindow, L"休息文字大小须为 70–160 之间的整数。", L"FocusInterval 设置",
-                    MB_OK | MB_ICONWARNING);
-        SetFocus(GetDlgItem(settingsWindow, !fullTextPercent ? fullRestTextId : partialRestTextId));
-        return;
-    }
-    edited.fullRestTextPercent = *fullTextPercent;
-    edited.partialRestTextPercent = *partialTextPercent;
+    edited.fullRestTextPercent = restTextPercent(settingsWindow, fullRestTextId, edited.fullRestTextPercent);
+    edited.partialRestTextPercent = restTextPercent(settingsWindow, partialRestTextId, edited.partialRestTextPercent);
     edited.widgetRound = checked(widgetRoundId);
     edited.widgetEye = checked(widgetEyeId);
     BOOL skipsTranslated = FALSE;
@@ -1298,7 +1304,7 @@ void Application::acceptSettings(bool apply) {
         SetFocus(GetDlgItem(settingsWindow, !validSkips ? eyeSkipsId : widgetRoundId));
         return;
     }
-    edited.timing.eyeMode = selected(eyeModeId) == 1 ? focus::EyeMode::earlyChoice : focus::EyeMode::random;
+    edited.timing.eyeMode = selected(eyeModeId) == 1 ? focus::EyeMode::random : focus::EyeMode::earlyChoice;
     edited.timing.eyeSkipLimit = static_cast<int>(skips);
     const auto zoom = SendDlgItemMessageW(settingsWindow, zoomId, CB_GETCURSEL, 0, 0);
     if (zoom >= 0 && zoom < static_cast<LRESULT>(focus::mainZoomLevels.size())) {
@@ -1394,7 +1400,10 @@ void Application::acceptSettings(bool apply) {
         layoutRest(overlay);
         InvalidateRect(overlay, nullptr, FALSE);
     }
-    if (alertWindow) layoutAlert(alertWindow, alertGesture);
+    if (alertWindow) {
+        layoutAlert(alertWindow, alertGesture);
+        InvalidateRect(alertWindow, nullptr, FALSE);
+    }
     DestroyWindow(settingsWindow);
     update();
 }
@@ -1487,15 +1496,17 @@ void layoutAlert(HWND window, const AlertGesture& gesture) {
     const auto dpi = restPreview ? restTextDpi(window, true, true) : alertDpi(window);
     const int width = scaled(134, dpi);
     const int top = (bounds.bottom - scaled(144, dpi)) / 2;
-    const LONG buttonY = restPreview ? bounds.bottom - scaled(43, dpi) : top + scaled(94, dpi);
-    const bool skip = !gesture.preview() && app->shownReminder == Reminder::eye &&
-                      app->timer.eyeSkipsLeft(nowSeconds()) > 0;
+    const auto remaining = gesture.preview() ? std::nullopt : shownEyeSkips(app->shownReminder);
+    const LONG buttonY = restPreview ? bounds.bottom - scaled(43, dpi)
+                                    : top + scaled(remaining ? 90 : 94, dpi);
+    const int buttonHeight = scaled(restPreview || remaining ? 35 : 39, dpi);
+    const bool skip = remaining.value_or(0) > 0;
     const int gap = skip ? scaled(10, dpi) : 0;
     const auto primary = GetDlgItem(window, gesture.preview() ? previewDoneId : restId);
     const int x = (bounds.right - (skip ? width * 2 + gap : width)) / 2;
-    MoveWindow(primary, x, buttonY, width, scaled(restPreview ? 35 : 39, dpi), TRUE);
+    MoveWindow(primary, x, buttonY, width, buttonHeight, TRUE);
     if (const auto button = GetDlgItem(window, skipRestId)) {
-        if (skip) MoveWindow(button, x + width + gap, top + scaled(94, dpi), width, scaled(39, dpi), TRUE);
+        if (skip) MoveWindow(button, x + width + gap, buttonY, width, buttonHeight, TRUE);
         ShowWindow(button, skip ? SW_SHOWNOACTIVATE : SW_HIDE);
     }
 }
@@ -1597,6 +1608,17 @@ void paintAlert(HWND window, HDC dc, const RECT& bounds) {
     const auto detail = gesture.preview() ? std::wstring(L"完成调整后，在设置页保存。") :
         grace + (minutes ? L" 分钟" : L" 秒") + L"内未处理将开始休息。";
     textAt(dc, detail, row(60, 82), scaled(14, dpi), false, colors.text);
+    if (const auto count = gesture.preview() ? std::nullopt : shownEyeSkips(app->shownReminder)) {
+        auto caption = row(127, 142);
+        if (*count > 0) {
+            RECT button{};
+            GetWindowRect(GetDlgItem(window, skipRestId), &button);
+            MapWindowPoints(nullptr, window, reinterpret_cast<POINT*>(&button), 2);
+            caption.left = button.left;
+            caption.right = button.right;
+        }
+        drawEyeSkips(dc, caption, dpi, *count, colors.text);
+    }
     if (gesture.preview()) {
         for (int i : {6, 10, 14}) {
             const int offset = scaled(i, dpi);
@@ -1610,7 +1632,8 @@ void paintAlert(HWND window, HDC dc, const RECT& bounds) {
 void paintPartialRest(HWND window, HDC dc, const RECT& bounds, bool preview) {
     const auto dpi = restTextDpi(window, true, preview);
     const LONG margin = scaled(12, dpi);
-    const LONG foot = bounds.bottom - scaled(44, dpi);
+    const bool hasSkipLabel = !preview && shownEyeSkips(app->timer.restKind()).has_value();
+    const LONG foot = bounds.bottom - scaled(hasSkipLabel ? 56 : 44, dpi);
     const auto row = [&](LONG a, LONG b) { return RECT{margin, a, bounds.right - margin, b}; };
     fill(dc, bounds, accentPressed);
     const bool eye = preview || app->timer.restKind() == Reminder::eye;
@@ -1634,6 +1657,14 @@ void paintPartialRest(HWND window, HDC dc, const RECT& bounds, bool preview) {
     }
 }
 
+RECT restSkipBounds(const RECT& bounds, UINT dpi, bool partial) {
+    const LONG width = scaled(145, dpi);
+    const LONG x = (bounds.right - width) / 2;
+    const LONG top = partial ? bounds.bottom - scaled(53, dpi)
+        : std::min(bounds.bottom - scaled(54, dpi), bounds.bottom / 2 + scaled(132, dpi));
+    return RECT{x, top, x + width, top + scaled(partial ? 33 : 35, dpi)};
+}
+
 void layoutRest(HWND window) {
     const auto button = GetDlgItem(window, skipRestId);
     if (!button) return;
@@ -1641,18 +1672,25 @@ void layoutRest(HWND window) {
     const auto dpi = restTextDpi(window, partial);
     RECT bounds{};
     GetClientRect(window, &bounds);
-    const int width = scaled(145, dpi);
-    const int y = partial ? bounds.bottom - scaled(43, dpi)
-                          : (std::min)(bounds.bottom - scaled(43, dpi), bounds.bottom / 2 + scaled(132, dpi));
-    MoveWindow(button, (bounds.right - width) / 2, y, width, scaled(35, dpi), TRUE);
+    const auto buttonBounds = restSkipBounds(bounds, dpi, partial);
+    MoveWindow(button, buttonBounds.left, buttonBounds.top, buttonBounds.right - buttonBounds.left,
+               buttonBounds.bottom - buttonBounds.top, TRUE);
     ShowWindow(button, app->restCanSkip(nowSeconds()) ? SW_SHOWNOACTIVATE : SW_HIDE);
 }
 
 void paintRest(HWND window, HDC dc, const RECT& bounds);
 
 void paintRestWindow(HWND window, HDC dc, const RECT& bounds) {
-    if (app->partialRestWindow) paintPartialRest(window, dc, bounds, false);
+    const bool partial = app->partialRestWindow;
+    if (partial) paintPartialRest(window, dc, bounds, false);
     else paintRest(window, dc, bounds);
+
+    if (const auto count = shownEyeSkips(app->timer.restKind())) {
+        const auto dpi = restTextDpi(window, partial);
+        const auto button = restSkipBounds(bounds, dpi, partial);
+        const auto top = button.bottom + scaled(2, dpi);
+        drawEyeSkips(dc, RECT{button.left, top, button.right, top + scaled(14, dpi)}, dpi, *count, sage);
+    }
 }
 
 void paintRest(HWND window, HDC dc, const RECT& bounds) {
@@ -2014,10 +2052,21 @@ LRESULT CALLBACK settingsProc(HWND window, UINT message, WPARAM wp, LPARAM lp) {
         }
         return 0;
     }
+    case WM_HSCROLL: {
+        const int id = lp ? GetDlgCtrlID(reinterpret_cast<HWND>(lp)) : 0;
+        if (id == fullRestTextId || id == partialRestTextId) {
+            const int y = id == fullRestTextId ? 282 : 314;
+            const auto sampleBounds = box(GetDpiForWindow(window), 539, y, 585, y + 25);
+            InvalidateRect(window, &sampleBounds, FALSE);
+            if (id == partialRestTextId && app->restPreviewWindow) {
+                layoutAlert(app->restPreviewWindow, app->restPreviewGesture);
+                InvalidateRect(app->restPreviewWindow, nullptr, FALSE);
+            }
+        }
+        return 0;
+    }
     case WM_COMMAND:
-        if ((LOWORD(wp) == restTextId || LOWORD(wp) == partialRestTextId) &&
-            HIWORD(wp) == EN_CHANGE && app->restPreviewWindow) {
-            layoutAlert(app->restPreviewWindow, app->restPreviewGesture);
+        if (LOWORD(wp) == restTextId && HIWORD(wp) == EN_CHANGE && app->restPreviewWindow) {
             InvalidateRect(app->restPreviewWindow, nullptr, FALSE);
         }
         if (HIWORD(wp) == EN_SETFOCUS || HIWORD(wp) == EN_KILLFOCUS) {
@@ -2533,7 +2582,8 @@ int run(HINSTANCE instance, bool startup) {
 }  // namespace
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
-    InitCommonControls();
+    const INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_WIN95_CLASSES | ICC_BAR_CLASSES};
+    InitCommonControlsEx(&controls);
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     int count = 0;
     auto args = CommandLineToArgvW(GetCommandLineW(), &count);

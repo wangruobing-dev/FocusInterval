@@ -40,9 +40,9 @@ Closing the window keeps the timer and reminders active in the system tray. To s
 
 Open **休息和悬浮窗** (Rest and widget) in Settings.
 
-- **Random reminders** pick a time between the configured minimum and maximum. **Early choice** shows an optional eye-rest button at the minimum. If you leave it alone until the maximum, the standard reminder takes over. Both modes respect the eye-reminder avoidance interval before short breaks.
-- The rest window defaults to full screen. Choose **局部** (Compact) to preview, move, and resize the window, or set its message. Choose Done and save to keep the changes. Set full-screen and compact rest text sizes independently from 70% to 160%. The compact preview updates as you change its text size. Reminder cards have their own placement and size.
-- Each focus round allows one eye-rest skip by default. You can skip from a pending eye reminder or during eye rest. Set the quota to zero to disable skipping. The quota resets at the next round. Short breaks still run as scheduled.
+- **Early choice** is the default for new users. It shows an optional eye-rest button at the minimum interval. If you leave it alone until the maximum, the standard reminder takes over. **Random reminders** pick a time between the configured minimum and maximum. Upgrades keep your saved mode. Both modes respect the eye-reminder avoidance interval before short breaks.
+- The rest window defaults to full screen. Choose **局部** (Compact) to preview, move, and resize the window, or set its message. Choose Done and save to keep the changes. Drag the separate sliders to change full-screen and compact rest text. The samples and compact preview update as you drag. Reminder cards have their own placement and size.
+- Each focus round allows one eye-rest skip by default. You can skip from a pending eye reminder or during eye rest. A small label shows your remaining skips for the current round. Set the quota to zero to disable skipping. The quota resets at the next round. Short breaks still run as scheduled.
 - The optional main-window eye countdown and desktop widget can be enabled independently. The draggable widget fits a single line of text and can show either countdown or both. It stays visible when the main window is in the tray and hides during rest.
 
 ### Upgrade or move FocusInterval
